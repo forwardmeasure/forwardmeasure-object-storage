@@ -19,6 +19,7 @@ package com.forwardmeasure.objectstorage.s3;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -208,6 +209,83 @@ class S3StorageClientIntegrationTest {
     crc.update(content);
     return java.util.Base64.getEncoder()
         .encodeToString(java.nio.ByteBuffer.allocate(4).putInt((int) crc.getValue()).array());
+  }
+
+  /**
+   * Blank optional listing settings must preserve every version, while malformed tokens and
+   * delimiter grouping must fail rather than silently substitute a current-only listing.
+   */
+  @Test
+  void versionListingsValidateOptionsAndTokensWithoutHidingOlderVersions() throws Exception {
+    try (var minio = new MinioTestContainer().start();
+        var registry = new StorageClientRegistry(configurationGroup(minio))) {
+      var storage = registry.getDefault();
+      String bucket = "version-listing-options";
+      String key = "sources/feed.csv";
+      storage.createBucket(new StorageClient.CreateBucketRequest(bucket, Map.of(), Map.of()));
+      ((software.amazon.awssdk.services.s3.S3Client) storage.unwrap())
+          .putBucketVersioning(
+              b ->
+                  b.bucket(bucket)
+                      .versioningConfiguration(
+                          v ->
+                              v.status(
+                                  software.amazon.awssdk.services.s3.model.BucketVersioningStatus
+                                      .ENABLED)));
+      var expectedVersions = new java.util.HashSet<String>();
+      for (String content : new String[] {"first", "second"}) {
+        expectedVersions.add(
+            storage
+                .putObject(
+                    StorageClient.PutObjectRequest.fromBytes(
+                        bucket,
+                        key,
+                        content.getBytes(StandardCharsets.UTF_8),
+                        "text/csv",
+                        Map.of()))
+                .versionId());
+      }
+      assertEquals(2, expectedVersions.size(), "Each overwrite must create a distinct version");
+
+      var all =
+          storage.listObjectVersions(
+              new StorageClient.ListObjectsRequest(bucket, "sources/", " ", 0, " "));
+      assertFalse(all.isTruncated());
+      assertEquals(2, all.objects().size());
+      assertEquals(
+          expectedVersions,
+          all.objects().stream()
+              .map(com.forwardmeasure.objectstorage.ObjectInfo::versionId)
+              .collect(java.util.stream.Collectors.toSet()));
+      assertTrue(all.objects().stream().allMatch(object -> object.key().equals(key)));
+
+      var grouping =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  storage.listObjectVersions(
+                      new StorageClient.ListObjectsRequest(bucket, "sources/", "/", 0, null)));
+      assertEquals("Version listings do not support delimiter grouping", grouping.getMessage());
+
+      for (String invalidToken : new String[] {"missing-separator", "a.b.c", "$.dmVyc2lvbg"}) {
+        var failure =
+            assertThrows(
+                StorageException.class,
+                () ->
+                    storage.listObjectVersions(
+                        new StorageClient.ListObjectsRequest(bucket, key, null, 1, invalidToken)));
+        assertEquals("INTERNAL", failure.code());
+        assertFalse(failure.retryable());
+        assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+      }
+
+      assertEquals(
+          expectedVersions,
+          storage.listObjectVersions(StorageClient.ListObjectsRequest.of(bucket)).objects().stream()
+              .map(com.forwardmeasure.objectstorage.ObjectInfo::versionId)
+              .collect(java.util.stream.Collectors.toSet()),
+          "Rejected requests must leave all stored versions available");
+    }
   }
 
   @Test

@@ -253,6 +253,116 @@ class AzureStorageClientIntegrationTest {
     }
   }
 
+  /**
+   * An unversioned account still exposes its current objects through the version-listing API.
+   * Historical version retention is covered separately by the real Azure account fixture.
+   */
+  @Test
+  void versionListingsPreserveCurrentObjectsAndMetadataAndRejectGrouping() throws Exception {
+    try (var azurite = azurite()) {
+      azurite.start();
+      try (var storage = new AzureStorageClient(configuration(azurite))) {
+        String bucket = "unversioned-listing";
+        storage.createBucket(new StorageClient.CreateBucketRequest(bucket, null, null));
+        for (String key : new String[] {"archive/first", "archive/second"}) {
+          storage.putObject(
+              StorageClient.PutObjectRequest.fromBytes(
+                  bucket, key, new byte[] {1, 2, 3}, "application/gzip", Map.of("owner", key)));
+        }
+        for (String delimiter : new String[] {null, "", " "}) {
+          var listed =
+              storage.listObjectVersions(
+                  new StorageClient.ListObjectsRequest(bucket, "archive/", delimiter, 0, " "));
+          assertEquals(
+              java.util.Set.of("archive/first", "archive/second"),
+              listed.objects().stream()
+                  .map(com.forwardmeasure.objectstorage.ObjectInfo::key)
+                  .collect(java.util.stream.Collectors.toSet()));
+          assertFalse(listed.isTruncated());
+          for (var object : listed.objects()) {
+            assertEquals(3, object.size());
+            assertEquals(object.key(), object.userMetadata().get("owner"));
+          }
+        }
+        assertEquals(
+            "Version listings do not support delimiter grouping",
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                        storage.listObjectVersions(
+                            new StorageClient.ListObjectsRequest(bucket, null, "/", 0, null)))
+                .getMessage());
+        storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, true));
+        assertEquals(
+            "NOT_FOUND",
+            assertThrows(
+                    StorageException.class,
+                    () -> storage.listObjectVersions(StorageClient.ListObjectsRequest.of(bucket)))
+                .code());
+      }
+    }
+  }
+
+  @Test
+  void listingSkipsABlobDeletedBeforeItsPropertiesAreRead() throws Exception {
+    try (var azurite = azurite()) {
+      azurite.start();
+      try (var control = new AzureStorageClient(configuration(azurite))) {
+        String bucket = "concurrent-listing";
+        var removeOnHead = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var loops = new io.netty.channel.nio.NioEventLoopGroup(2);
+        var sdk =
+            new com.azure.storage.blob.BlobServiceClientBuilder()
+                .endpoint(configuration(azurite).endpoint().orElseThrow() + "/" + ACCOUNT)
+                .credential(new com.azure.storage.common.StorageSharedKeyCredential(ACCOUNT, KEY))
+                .httpClient(
+                    new com.azure.core.http.netty.NettyAsyncHttpClientBuilder()
+                        .eventLoopGroup(loops)
+                        .build())
+                .addPolicy(
+                    new com.azure.core.http.policy.HttpPipelinePolicy() {
+                      @Override
+                      public reactor.core.publisher.Mono<com.azure.core.http.HttpResponse> process(
+                          com.azure.core.http.HttpPipelineCallContext context,
+                          com.azure.core.http.HttpPipelineNextPolicy next) {
+                        var request = context.getHttpRequest();
+                        if (request.getHttpMethod() == com.azure.core.http.HttpMethod.HEAD
+                            && request.getUrl().getPath().endsWith("/removed.bin")
+                            && removeOnHead.compareAndSet(true, false)) {
+                          // Delete from the real service after LIST but before the adapter's HEAD.
+                          control.deleteObject(
+                              new StorageClient.DeleteObjectRequest(bucket, "removed.bin"));
+                        }
+                        return next.process();
+                      }
+                    })
+                .buildClient();
+        try (var storage = new AzureStorageClient(sdk, loops)) {
+          storage.createBucket(new StorageClient.CreateBucketRequest(bucket, null, null));
+          for (String key : new String[] {"removed.bin", "retained.bin"}) {
+            storage.putObject(
+                StorageClient.PutObjectRequest.fromBytes(
+                    bucket, key, new byte[] {1}, null, Map.of("owner", key)));
+          }
+          var listed = storage.listObjects(StorageClient.ListObjectsRequest.of(bucket));
+          assertFalse(removeOnHead.get(), "The listing must encounter the deletion race");
+          assertEquals(1, listed.objects().size());
+          assertEquals("retained.bin", listed.objects().getFirst().key());
+          assertEquals("retained.bin", listed.objects().getFirst().userMetadata().get("owner"));
+          assertEquals(
+              "NOT_FOUND",
+              assertThrows(
+                      StorageException.class,
+                      () ->
+                          control.headObject(
+                              new StorageClient.HeadObjectRequest(bucket, "removed.bin")))
+                  .code());
+          storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, true));
+        }
+      }
+    }
+  }
+
   private record UploadCommit(String query, String owner, String md5) {}
 
   /**

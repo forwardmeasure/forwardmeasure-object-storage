@@ -50,6 +50,8 @@ import org.testcontainers.utility.DockerImageName;
 class GcsStorageClientIntegrationTest {
 
   private static final int GCS_PORT = 4443;
+  // Generation-specific deletion requires fake-gcs-server 1.56.0 or later.
+  private static final String GCS_IMAGE = "fsouza/fake-gcs-server:1.56.1";
 
   @Test
   void supportsLifecycleStreamingRangesAndSignedCapabilities() throws Exception {
@@ -193,7 +195,9 @@ class GcsStorageClientIntegrationTest {
     int port = availablePort();
     String endpoint = "http://localhost:" + port;
     Path credentials = serviceAccountCredentials();
-    try (var emulator = fakeGcs(port, endpoint)) {
+    // The external emulator supports versioning only with its memory backend; its filesystem
+    // backend rejects the bucket update. All requests still go through the real GCS HTTP client.
+    try (var emulator = fakeGcs(port, endpoint, "memory")) {
       emulator.start();
       try (var storage = new GcsStorageClient(configuration(endpoint, credentials))) {
         String bucket = "versioned-cleanup";
@@ -542,7 +546,11 @@ class GcsStorageClientIntegrationTest {
   }
 
   private static GenericContainer<?> fakeGcs(int hostPort, String externalUrl) {
-    return new GenericContainer<>(DockerImageName.parse("fsouza/fake-gcs-server:1.54.0"))
+    return fakeGcs(hostPort, externalUrl, "filesystem");
+  }
+
+  private static GenericContainer<?> fakeGcs(int hostPort, String externalUrl, String backend) {
+    return new GenericContainer<>(DockerImageName.parse(GCS_IMAGE))
         .withExposedPorts(GCS_PORT)
         .withCreateContainerCmdModifier(
             command ->
@@ -552,6 +560,8 @@ class GcsStorageClientIntegrationTest {
                         new PortBinding(
                             Ports.Binding.bindPort(hostPort), new ExposedPort(GCS_PORT))))
         .withCommand(
+            "-backend",
+            backend,
             "-scheme",
             "http",
             "-port",
