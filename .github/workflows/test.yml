@@ -1,0 +1,36 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License. You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Runs this repository's tests, and its consumers' tests, on every push to develop, on the owner's
+# self-hosted runners only (never GitHub-hosted runners, which bill). The job itself is defined
+# once, in forwardmeasure-platform/.github/workflows/reactor-test.yml.
+# Runbook: forwardmeasure-platform/docs/self-hosted-test-runners.md.
+name: Test
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: forwardmeasure/forwardmeasure-platform/.github/workflows/reactor-test.yml@develop
+    with:
+      repository: forwardmeasure-object-storage
+    secrets: inherit
