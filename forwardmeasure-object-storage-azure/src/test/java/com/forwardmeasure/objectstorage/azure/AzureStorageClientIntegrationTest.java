@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import java.net.http.HttpClient;
@@ -209,7 +210,7 @@ class AzureStorageClientIntegrationTest {
           assertEquals("abcdef", new String(full.content().readAllBytes(), StandardCharsets.UTF_8));
         }
         assertEquals(
-            "CONFLICT",
+            StorageErrorCode.CONFLICT,
             assertThrows(
                     StorageException.class,
                     () ->
@@ -217,14 +218,14 @@ class AzureStorageClientIntegrationTest {
                             new StorageClient.CreateBucketRequest(bucket, null, null)))
                 .code());
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () ->
                         storage.headObject(new StorageClient.HeadObjectRequest(bucket, "missing")))
                 .code());
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () -> storage.getObject(StorageClient.GetObjectRequest.of(bucket, "missing")))
@@ -235,13 +236,13 @@ class AzureStorageClientIntegrationTest {
         storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, false));
         storage.deleteObject(new StorageClient.DeleteObjectRequest(bucket, "missing"));
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () -> storage.listObjects(StorageClient.ListObjectsRequest.of(bucket)))
                 .code());
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () ->
@@ -294,7 +295,7 @@ class AzureStorageClientIntegrationTest {
                 .getMessage());
         storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, true));
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () -> storage.listObjectVersions(StorageClient.ListObjectsRequest.of(bucket)))
@@ -350,7 +351,7 @@ class AzureStorageClientIntegrationTest {
           assertEquals("retained.bin", listed.objects().getFirst().key());
           assertEquals("retained.bin", listed.objects().getFirst().userMetadata().get("owner"));
           assertEquals(
-              "NOT_FOUND",
+              StorageErrorCode.NOT_FOUND,
               assertThrows(
                       StorageException.class,
                       () ->

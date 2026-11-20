@@ -28,6 +28,7 @@ import com.azure.storage.common.StorageSharedKeyCredential;
 import com.azure.storage.common.policy.RequestRetryOptions;
 import com.azure.storage.common.policy.RetryPolicyType;
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageClientProvider;
@@ -89,17 +90,17 @@ class AzureFailureContractTest {
       for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
-        String expected =
+        StorageErrorCode expected =
             switch (code) {
-              case 403 -> "ACCESS_DENIED";
-              case 404 -> "NOT_FOUND";
-              case 409 -> "CONFLICT";
-              case 429, 500, 502, 503, 504 -> "RETRYABLE";
-              default -> "INTERNAL";
+              case 403 -> StorageErrorCode.ACCESS_DENIED;
+              case 404 -> StorageErrorCode.NOT_FOUND;
+              case 409 -> StorageErrorCode.CONFLICT;
+              case 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
+              default -> StorageErrorCode.INTERNAL;
             };
         assertEquals(expected, error.code());
         assertEquals("azure", error.provider());
-        assertEquals(expected.equals("RETRYABLE"), error.retryable());
+        assertEquals(expected == StorageErrorCode.RETRYABLE, error.retryable());
       }
       status.set(403);
       List<Runnable> forbidden =
@@ -118,7 +119,9 @@ class AzureFailureContractTest {
                           "bucket", "key", new byte[0], null, null)),
               () -> storage.deleteObject(new StorageClient.DeleteObjectRequest("bucket", "key")));
       for (var operation : forbidden) {
-        assertEquals("ACCESS_DENIED", assertThrows(StorageException.class, operation::run).code());
+        assertEquals(
+            StorageErrorCode.ACCESS_DENIED,
+            assertThrows(StorageException.class, operation::run).code());
       }
       status.set(404);
       assertFalse(storage.bucketExists("missing"));
@@ -178,7 +181,7 @@ class AzureFailureContractTest {
     }
     for (boolean accountPresent : List.of(false, true)) {
       assertEquals(
-          "INVALID_REQUEST",
+          StorageErrorCode.INVALID_REQUEST,
           assertThrows(
                   StorageException.class,
                   () ->

@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageClientRegistry;
@@ -274,7 +275,7 @@ class S3StorageClientIntegrationTest {
                 () ->
                     storage.listObjectVersions(
                         new StorageClient.ListObjectsRequest(bucket, key, null, 1, invalidToken)));
-        assertEquals("INTERNAL", failure.code());
+        assertEquals(StorageErrorCode.INTERNAL, failure.code());
         assertFalse(failure.retryable());
         assertInstanceOf(IllegalArgumentException.class, failure.getCause());
       }
@@ -359,19 +360,19 @@ class S3StorageClientIntegrationTest {
             assertThrows(
                 StorageException.class,
                 () -> storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, false)));
-        assertEquals("CONFLICT", conflict.code());
+        assertEquals(StorageErrorCode.CONFLICT, conflict.code());
         storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, true));
         assertTrue(storage.getBucket(bucket).isEmpty());
         storage.deleteBucket(new StorageClient.DeleteBucketRequest(bucket, false));
         storage.deleteObject(new StorageClient.DeleteObjectRequest(bucket, "missing"));
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () -> storage.getObject(StorageClient.GetObjectRequest.of(bucket, "missing")))
                 .code());
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () ->

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.sun.net.httpserver.HttpServer;
@@ -68,16 +69,16 @@ class S3FailureContractTest {
       for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
-        String expected =
+        StorageErrorCode expected =
             switch (code) {
-              case 403 -> "ACCESS_DENIED";
-              case 404 -> "NOT_FOUND";
-              case 409 -> "CONFLICT";
-              case 429, 500, 502, 503, 504 -> "RETRYABLE";
-              default -> "INTERNAL";
+              case 403 -> StorageErrorCode.ACCESS_DENIED;
+              case 404 -> StorageErrorCode.NOT_FOUND;
+              case 409 -> StorageErrorCode.CONFLICT;
+              case 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
+              default -> StorageErrorCode.INTERNAL;
             };
         assertEquals(expected, error.code());
-        assertEquals(expected.equals("RETRYABLE"), error.retryable());
+        assertEquals(expected == StorageErrorCode.RETRYABLE, error.retryable());
         assertEquals("s3", error.provider());
       }
       status.set(403);
@@ -96,9 +97,11 @@ class S3FailureContractTest {
                           "bucket", "key", new byte[0], null, null)),
               () -> storage.deleteObject(new StorageClient.DeleteObjectRequest("bucket", "key")));
       for (var operation : forbidden)
-        assertEquals("ACCESS_DENIED", assertThrows(StorageException.class, operation::run).code());
+        assertEquals(
+            StorageErrorCode.ACCESS_DENIED,
+            assertThrows(StorageException.class, operation::run).code());
       assertEquals(
-          "INTERNAL",
+          StorageErrorCode.INTERNAL,
           assertThrows(
                   StorageException.class,
                   () ->
@@ -106,7 +109,7 @@ class S3FailureContractTest {
                           new StorageClient.PresignGetRequest("bucket", "key", Duration.ofDays(8))))
               .code());
       assertEquals(
-          "INTERNAL",
+          StorageErrorCode.INTERNAL,
           assertThrows(
                   StorageException.class,
                   () ->

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.github.dockerjava.api.model.ExposedPort;
@@ -385,20 +386,20 @@ class GcsStorageClientIntegrationTest {
               "abcdef", new String(unbounded.content().readAllBytes(), StandardCharsets.UTF_8));
         }
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () -> storage.getObject(StorageClient.GetObjectRequest.of(bucket, "missing")))
                 .code());
         assertEquals(
-            "NOT_FOUND",
+            StorageErrorCode.NOT_FOUND,
             assertThrows(
                     StorageException.class,
                     () ->
                         storage.headObject(new StorageClient.HeadObjectRequest(bucket, "missing")))
                 .code());
         assertEquals(
-            "CONFLICT",
+            StorageErrorCode.CONFLICT,
             assertThrows(
                     StorageException.class,
                     () ->
@@ -431,7 +432,7 @@ class GcsStorageClientIntegrationTest {
         var changed = override(base, "publicEndpoint", Optional.of(invalid));
         try (var storage = new GcsStorageClient(changed)) {
           assertEquals(
-              "INVALID_REQUEST",
+              StorageErrorCode.INVALID_REQUEST,
               assertThrows(
                       StorageException.class,
                       () ->
@@ -454,7 +455,7 @@ class GcsStorageClientIntegrationTest {
           override(base, "properties", Map.of("gcp.projectId", "test", "gcp.credentialsPath", " "));
       try (var storage = new GcsStorageClient(anonymous)) {
         assertEquals(
-            "INVALID_REQUEST",
+            StorageErrorCode.INVALID_REQUEST,
             assertThrows(
                     StorageException.class,
                     () ->
@@ -466,7 +467,7 @@ class GcsStorageClientIntegrationTest {
       var invalidFile =
           override(base, "properties", Map.of("gcp.credentialsPath", credentials + ".absent"));
       assertEquals(
-          "INVALID_REQUEST",
+          StorageErrorCode.INVALID_REQUEST,
           assertThrows(StorageException.class, () -> new GcsStorageClient(invalidFile)).code());
     } finally {
       Files.deleteIfExists(credentials);

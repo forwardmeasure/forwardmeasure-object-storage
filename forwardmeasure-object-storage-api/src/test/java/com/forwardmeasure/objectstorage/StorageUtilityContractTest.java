@@ -19,6 +19,7 @@ package com.forwardmeasure.objectstorage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -129,7 +130,12 @@ class StorageUtilityContractTest {
             StorageException.invalidRequest("s3", "invalid", cause),
             StorageException.internal("s3", "internal", cause));
     assertEquals(
-        List.of("NOT_FOUND", "ACCESS_DENIED", "CONFLICT", "INVALID_REQUEST", "INTERNAL"),
+        List.of(
+            StorageErrorCode.NOT_FOUND,
+            StorageErrorCode.ACCESS_DENIED,
+            StorageErrorCode.CONFLICT,
+            StorageErrorCode.INVALID_REQUEST,
+            StorageErrorCode.INTERNAL),
         errors.stream().map(StorageException::code).toList());
     for (var error : errors) {
       assertFalse(error.retryable());
@@ -139,6 +145,9 @@ class StorageUtilityContractTest {
     assertTrue(StorageException.retryable("s3", "retry", cause).retryable());
     assertFalse(new StorageException("failure").retryable());
     assertSame(cause, new StorageException("failure", cause).getCause());
-    assertEquals("CUSTOM", new StorageException("failure", "s3", "CUSTOM", false).code());
+    assertEquals(
+        StorageErrorCode.CONFLICT,
+        new StorageException("failure", "s3", StorageErrorCode.CONFLICT, false).code());
+    assertNull(new StorageException("failure").code(), "a failure may name no code");
   }
 }

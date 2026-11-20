@@ -28,7 +28,7 @@ import java.util.Objects;
 public class StorageException extends RuntimeException {
 
   private final String provider; // e.g., "s3", "gcs", "azure" (optional)
-  private final String code; // e.g., "NOT_FOUND", "ACCESS_DENIED", "CONFLICT" (optional)
+  private final StorageErrorCode code; // null when the failure has none
   private final boolean retryable; // hint for callers
 
   public StorageException(String message) {
@@ -39,12 +39,13 @@ public class StorageException extends RuntimeException {
     this(message, null, null, false, cause);
   }
 
-  public StorageException(String message, String provider, String code, boolean retryable) {
+  public StorageException(
+      String message, String provider, StorageErrorCode code, boolean retryable) {
     this(message, provider, code, retryable, null);
   }
 
   public StorageException(
-      String message, String provider, String code, boolean retryable, Throwable cause) {
+      String message, String provider, StorageErrorCode code, boolean retryable, Throwable cause) {
     super(Objects.requireNonNull(message, "message"), cause);
     this.provider = provider;
     this.code = code;
@@ -59,9 +60,9 @@ public class StorageException extends RuntimeException {
   }
 
   /**
-   * @return A stable, programmatic error code if known, else null.
+   * @return Why the operation failed, if known, else null.
    */
-  public String code() {
+  public StorageErrorCode code() {
     return code;
   }
 
@@ -78,26 +79,26 @@ public class StorageException extends RuntimeException {
   // -------------------------
 
   public static StorageException notFound(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "NOT_FOUND", false, cause);
+    return new StorageException(message, provider, StorageErrorCode.NOT_FOUND, false, cause);
   }
 
   public static StorageException accessDenied(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "ACCESS_DENIED", false, cause);
+    return new StorageException(message, provider, StorageErrorCode.ACCESS_DENIED, false, cause);
   }
 
   public static StorageException conflict(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "CONFLICT", false, cause);
+    return new StorageException(message, provider, StorageErrorCode.CONFLICT, false, cause);
   }
 
   public static StorageException invalidRequest(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "INVALID_REQUEST", false, cause);
+    return new StorageException(message, provider, StorageErrorCode.INVALID_REQUEST, false, cause);
   }
 
   public static StorageException retryable(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "RETRYABLE", true, cause);
+    return new StorageException(message, provider, StorageErrorCode.RETRYABLE, true, cause);
   }
 
   public static StorageException internal(String provider, String message, Throwable cause) {
-    return new StorageException(message, provider, "INTERNAL", false, cause);
+    return new StorageException(message, provider, StorageErrorCode.INTERNAL, false, cause);
   }
 }

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.forwardmeasure.objectstorage.StorageClient;
+import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageClientProvider;
@@ -63,17 +64,17 @@ class GcsFailureContractTest {
       for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
-        String expected =
+        StorageErrorCode expected =
             switch (code) {
-              case 403 -> "ACCESS_DENIED";
-              case 404 -> "NOT_FOUND";
-              case 409 -> "CONFLICT";
-              case 429, 500, 502, 503, 504 -> "RETRYABLE";
-              default -> "INTERNAL";
+              case 403 -> StorageErrorCode.ACCESS_DENIED;
+              case 404 -> StorageErrorCode.NOT_FOUND;
+              case 409 -> StorageErrorCode.CONFLICT;
+              case 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
+              default -> StorageErrorCode.INTERNAL;
             };
         assertEquals(expected, error.code());
         assertEquals("gcs", error.provider());
-        assertEquals(expected.equals("RETRYABLE"), error.retryable());
+        assertEquals(expected == StorageErrorCode.RETRYABLE, error.retryable());
       }
       status.set(403);
       List<Runnable> forbidden =
@@ -92,7 +93,9 @@ class GcsFailureContractTest {
                           "bucket", "key", new byte[0], null, null)),
               () -> storage.deleteObject(new StorageClient.DeleteObjectRequest("bucket", "key")));
       for (var operation : forbidden) {
-        assertEquals("ACCESS_DENIED", assertThrows(StorageException.class, operation::run).code());
+        assertEquals(
+            StorageErrorCode.ACCESS_DENIED,
+            assertThrows(StorageException.class, operation::run).code());
       }
       status.set(404);
       assertFalse(storage.bucketExists("missing"));
@@ -188,7 +191,7 @@ class GcsFailureContractTest {
                 () ->
                     failureClient.getObject(
                         new StorageClient.GetObjectRequest("bucket", "first", 1L, null)));
-        assertEquals("INTERNAL", error.code());
+        assertEquals(StorageErrorCode.INTERNAL, error.code());
         assertEquals(seekFailure, error.getCause());
         assertEquals(List.of(closeFailure), List.of(error.getCause().getSuppressed()));
         assertEquals(1, closed.get());
