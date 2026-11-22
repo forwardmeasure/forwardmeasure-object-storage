@@ -26,24 +26,35 @@ import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
+import com.forwardmeasure.platform.retry.Backoff;
+import com.forwardmeasure.platform.retry.DependencyRetry;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.zip.CRC32C;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.retries.StandardRetryStrategy;
+import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.S3Configuration;
@@ -90,9 +101,30 @@ public final class S3StorageClient implements StorageClient {
   private final S3Client s3;
   private final S3Presigner presigner;
 
+  /**
+   * A client of the S3-compatible service {@code config} names, retrying a failed call with the
+   * platform's dependency-retry setting this process's environment gives ({@link
+   * DependencyRetry#configured()}).
+   *
+   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
+   *     of the setting cannot be used
+   */
   public S3StorageClient(NamedStorageClientConfig config) {
+    this(config, DependencyRetry.configured());
+  }
+
+  /**
+   * A client of the S3-compatible service {@code config} names. A call the SDK may repeat (its
+   * standard retry conditions: a 5xx, throttling, a connection or I/O failure) is made up to {@code
+   * retry.attempts()} times, waiting {@code retry.backoff()} between attempts (the SDK's retry
+   * quota off, so the setting alone bounds it); after the last, the call fails with {@link
+   * StorageException} {@link com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}. Opening
+   * a connection, or waiting for a pooled one, takes at most {@code retry.connectTimeout()}; an
+   * answer is waited for however long it takes (no socket timeout).
+   */
+  public S3StorageClient(NamedStorageClientConfig config, DependencyRetry retry) {
     this.config = config;
-    this.s3 = buildS3Client(config);
+    this.s3 = buildS3Client(config, retry);
     this.presigner = buildPresigner(config);
   }
 
@@ -655,8 +687,11 @@ public final class S3StorageClient implements StorageClient {
     }
   }
 
-  private S3Client buildS3Client(NamedStorageClientConfig cfg) {
+  private S3Client buildS3Client(NamedStorageClientConfig cfg, DependencyRetry retry) {
     S3ClientBuilder b = S3Client.builder();
+    b.overrideConfiguration(
+        ClientOverrideConfiguration.builder().retryStrategy(retryStrategy(retry)).build());
+    b.httpClientBuilder(httpClient(retry));
 
     if (cfg.accessKey().isPresent() && cfg.secretKey().isPresent()) {
       AwsBasicCredentials creds =
@@ -675,6 +710,41 @@ public final class S3StorageClient implements StorageClient {
             .build());
 
     return b.build();
+  }
+
+  /**
+   * The SDK's standard retry conditions with the platform setting's attempts and waits. The
+   * standard strategy's retry quota (a token bucket that stops retrying after many failures) is
+   * off: it would end a call's attempts before the setting does, and keep a recovered service
+   * unretried.
+   */
+  static StandardRetryStrategy retryStrategy(DependencyRetry retry) {
+    BackoffStrategy waits = new PlatformBackoff(retry.backoff());
+    return AwsRetryStrategy.standardRetryStrategy().toBuilder()
+        .maxAttempts(retry.attempts())
+        .backoffStrategy(waits)
+        .throttlingBackoffStrategy(waits)
+        .circuitBreakerEnabled(false)
+        .build();
+  }
+
+  /**
+   * Only opening a connection (and waiting for a pooled one) is bounded, by the platform's connect
+   * timeout; no socket timeout (0: none) cuts off an answer still arriving.
+   */
+  static Apache5HttpClient.Builder httpClient(DependencyRetry retry) {
+    return Apache5HttpClient.builder()
+        .connectionTimeout(retry.connectTimeout())
+        .connectionAcquisitionTimeout(retry.connectTimeout())
+        .socketTimeout(Duration.ZERO);
+  }
+
+  /** The SDK's wait before attempt {@code attempt + 1}: the platform back-off after that many. */
+  private record PlatformBackoff(Backoff backoff) implements BackoffStrategy {
+    @Override
+    public Duration computeDelay(int attempt) {
+      return backoff.jittered(Math.max(1, attempt), ThreadLocalRandom.current().nextDouble());
+    }
   }
 
   private static Map<String, String> requiredHeaders(Map<String, List<String>> signedHeaders) {
@@ -737,6 +807,9 @@ public final class S3StorageClient implements StorageClient {
       if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
         return StorageException.retryable(PROVIDER, msg, s3e);
       }
+    }
+    if (e instanceof SdkClientException && StorageTransportFailures.temporary(e)) {
+      return StorageException.retryable(PROVIDER, msg, e);
     }
     return StorageException.internal(PROVIDER, msg, e);
   }

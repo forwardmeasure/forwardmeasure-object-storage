@@ -34,6 +34,8 @@ import com.azure.storage.blob.options.BlobParallelUploadOptions;
 import com.azure.storage.blob.sas.BlobSasPermission;
 import com.azure.storage.blob.sas.BlobServiceSasSignatureValues;
 import com.azure.storage.common.StorageSharedKeyCredential;
+import com.azure.storage.common.policy.RequestRetryOptions;
+import com.azure.storage.common.policy.RetryPolicyType;
 import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
@@ -44,11 +46,14 @@ import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
+import com.forwardmeasure.platform.retry.DependencyRetry;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,7 +69,28 @@ public final class AzureStorageClient implements StorageClient {
   private final BlobServiceClient publicServiceClient;
   private final EventLoopGroup eventLoopGroup;
 
+  /**
+   * A client of the Blob Storage account {@code config} names, retrying a failed call with the
+   * platform's dependency-retry setting this process's environment gives ({@link
+   * DependencyRetry#configured()}).
+   *
+   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
+   *     of the setting cannot be used
+   */
   public AzureStorageClient(NamedStorageClientConfig config) {
+    this(config, DependencyRetry.configured());
+  }
+
+  /**
+   * A client of the Blob Storage account {@code config} names. A request is made up to {@code
+   * retry.attempts()} times, waiting {@code retry.backoff()} between attempts, after a 408, 429, a
+   * 5xx other than 501 and 505, or a connection or I/O failure ({@link DependencyRetryPolicy});
+   * after the last, the call fails with {@link StorageException} {@link
+   * com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}. Opening a connection takes at
+   * most {@code retry.connectTimeout()}; sending a request and its answer have no clock (the
+   * client's default cuts each off after 60 seconds).
+   */
+  public AzureStorageClient(NamedStorageClientConfig config, DependencyRetry retry) {
     String accountName =
         config
             .accessKey()
@@ -82,12 +108,12 @@ public final class AzureStorageClient implements StorageClient {
 
     var credential = new StorageSharedKeyCredential(accountName, accountKey);
     this.eventLoopGroup = new NioEventLoopGroup(2);
-    this.serviceClient = buildClient(config, credential, eventLoopGroup);
+    this.serviceClient = buildClient(config, credential, eventLoopGroup, retry);
     this.publicServiceClient =
         config
             .publicEndpoint()
             .filter(endpoint -> !endpoint.equals(config.endpoint().orElse(null)))
-            .map(endpoint -> buildClient(endpoint, config, credential, eventLoopGroup))
+            .map(endpoint -> buildClient(endpoint, config, credential, eventLoopGroup, retry))
             .orElse(serviceClient);
   }
 
@@ -105,7 +131,7 @@ public final class AzureStorageClient implements StorageClient {
         out.add(new Bucket(item.getName(), null, null, Map.of(), Map.of()));
       }
       return out;
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to list buckets", e);
     }
   }
@@ -122,6 +148,8 @@ public final class AzureStorageClient implements StorageClient {
             PROVIDER_ID, "Bucket already exists: " + request.bucketName(), e);
       }
       throw mapException("Failed to create bucket: " + request.bucketName(), e);
+    } catch (RuntimeException e) {
+      throw mapException("Failed to create bucket: " + request.bucketName(), e);
     }
   }
 
@@ -135,7 +163,7 @@ public final class AzureStorageClient implements StorageClient {
         }
       }
       container.deleteIfExists();
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to delete bucket: " + request.bucketName(), e);
     }
   }
@@ -144,7 +172,7 @@ public final class AzureStorageClient implements StorageClient {
   public boolean bucketExists(String bucketName) {
     try {
       return container(bucketName).exists();
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to check bucket existence: " + bucketName, e);
     }
   }
@@ -157,7 +185,7 @@ public final class AzureStorageClient implements StorageClient {
         return Optional.empty();
       }
       return Optional.of(new Bucket(bucketName, null, null, Map.of(), Map.of()));
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to get bucket: " + bucketName, e);
     }
   }
@@ -242,7 +270,7 @@ public final class AzureStorageClient implements StorageClient {
       return new ListObjectsResponse(out, next, next != null && !next.isBlank());
     } catch (StorageException e) {
       throw e;
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to list objects: " + request.bucketName(), e);
     }
   }
@@ -273,7 +301,7 @@ public final class AzureStorageClient implements StorageClient {
           checksums(p));
     } catch (StorageException e) {
       throw e;
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to head object: " + request.bucketName() + "/" + request.key(), e);
     }
   }
@@ -324,7 +352,7 @@ public final class AzureStorageClient implements StorageClient {
       return new AzureStorageObject(request.bucketName(), request.key(), md, stream);
     } catch (StorageException e) {
       throw e;
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to get object: " + request.bucketName() + "/" + request.key(), e);
     }
   }
@@ -415,8 +443,10 @@ public final class AzureStorageClient implements StorageClient {
     } catch (BlobStorageException e) {
       throw mapException("Failed to put object: " + request.bucketName() + "/" + request.key(), e);
     } catch (Exception e) {
-      throw StorageException.internal(
-          PROVIDER_ID, "Failed to put object: " + request.bucketName() + "/" + request.key(), e);
+      String message = "Failed to put object: " + request.bucketName() + "/" + request.key();
+      if (StorageTransportFailures.temporary(e))
+        throw StorageException.retryable(PROVIDER_ID, message, e);
+      throw StorageException.internal(PROVIDER_ID, message, e);
     }
   }
 
@@ -490,6 +520,8 @@ public final class AzureStorageClient implements StorageClient {
           mapped.addSuppressed(e);
           throw mapped;
         }
+      if (StorageTransportFailures.temporary(e))
+        throw StorageException.retryable(PROVIDER_ID, "Failed to upload " + described, e);
       throw StorageException.internal(PROVIDER_ID, "Failed to upload " + described, e);
     }
   }
@@ -569,7 +601,7 @@ public final class AzureStorageClient implements StorageClient {
   public void deleteObject(DeleteObjectRequest request) {
     try {
       blob(request.bucketName(), request.key(), request.versionId()).deleteIfExists();
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException(
           "Failed to delete object: " + request.bucketName() + "/" + request.key(), e);
     }
@@ -589,7 +621,7 @@ public final class AzureStorageClient implements StorageClient {
       String url = blob.getBlobUrl();
       return new PresignedRequest(
           java.net.URI.create(url + (url.contains("?") ? "&" : "?") + sas), Map.of());
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to presign GET: " + request.bucketName() + "/" + request.key(), e);
     }
   }
@@ -612,7 +644,7 @@ public final class AzureStorageClient implements StorageClient {
         headers.put("content-type", request.contentType());
       }
       return new PresignedRequest(java.net.URI.create(blob.getBlobUrl() + "?" + sas), headers);
-    } catch (BlobStorageException e) {
+    } catch (RuntimeException e) {
       throw mapException("Failed to presign PUT: " + request.bucketName() + "/" + request.key(), e);
     }
   }
@@ -657,19 +689,21 @@ public final class AzureStorageClient implements StorageClient {
   private static BlobServiceClient buildClient(
       NamedStorageClientConfig cfg,
       StorageSharedKeyCredential credential,
-      EventLoopGroup eventLoopGroup) {
+      EventLoopGroup eventLoopGroup,
+      DependencyRetry retry) {
 
     String accountName = cfg.accessKey().orElseThrow();
     String endpoint = cfg.endpoint().orElse("https://" + accountName + ".blob.core.windows.net");
 
-    return buildClient(endpoint, cfg, credential, eventLoopGroup);
+    return buildClient(endpoint, cfg, credential, eventLoopGroup, retry);
   }
 
   private static BlobServiceClient buildClient(
       String endpoint,
       NamedStorageClientConfig cfg,
       StorageSharedKeyCredential credential,
-      EventLoopGroup eventLoopGroup) {
+      EventLoopGroup eventLoopGroup,
+      DependencyRetry retry) {
 
     String accountName = cfg.accessKey().orElseThrow();
 
@@ -682,8 +716,45 @@ public final class AzureStorageClient implements StorageClient {
     return new BlobServiceClientBuilder()
         .endpoint(normalized)
         .credential(credential)
-        .httpClient(new NettyAsyncHttpClientBuilder().eventLoopGroup(eventLoopGroup).build())
+        .httpClient(httpClient(eventLoopGroup, retry))
+        .retryOptions(ONE_TRY)
+        .addPolicy(new DependencyRetryPolicy(retry))
         .buildClient();
+  }
+
+  /**
+   * The storage client's own retry policy, given one try: {@link DependencyRetryPolicy} retries
+   * with the platform setting. No per-try timeout (the type's largest, its default).
+   */
+  private static final RequestRetryOptions ONE_TRY =
+      new RequestRetryOptions(RetryPolicyType.FIXED, 1, (Duration) null, null, null, null);
+
+  /**
+   * Only opening a connection is bounded, by the platform's connect timeout; writing the request,
+   * the wait for the answer and each read of it have none (zero: no timeout).
+   */
+  static com.azure.core.http.HttpClient httpClient(
+      EventLoopGroup eventLoopGroup, DependencyRetry retry) {
+    return new NettyAsyncHttpClientBuilder()
+        .eventLoopGroup(eventLoopGroup)
+        .connectTimeout(retry.connectTimeout())
+        .writeTimeout(Duration.ZERO)
+        .responseTimeout(Duration.ZERO)
+        .readTimeout(Duration.ZERO)
+        .build();
+  }
+
+  /**
+   * {@code e} as this client reports it: a service answer by its status, a failure to reach the
+   * service (after the last attempt) as {@link
+   * com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}, anything else as raised.
+   */
+  private RuntimeException mapException(String message, RuntimeException e) {
+    if (e instanceof StorageException mapped) return mapped;
+    if (e instanceof BlobStorageException status) return mapException(message, status);
+    if (StorageTransportFailures.temporary(e))
+      return StorageException.retryable(PROVIDER_ID, message, e);
+    return e;
   }
 
   private StorageException mapException(String message, BlobStorageException e) {

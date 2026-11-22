@@ -61,11 +61,10 @@ class S3FailureContractTest {
           exchange.close();
         });
     server.start();
-    String retryProperty = software.amazon.awssdk.core.SdkSystemSetting.AWS_MAX_ATTEMPTS.property();
-    String original = System.getProperty(retryProperty);
-    System.setProperty(retryProperty, "1");
     try (var storage =
-        new S3StorageClient(config("http://127.0.0.1:" + server.getAddress().getPort()))) {
+        new S3StorageClient(
+            config("http://127.0.0.1:" + server.getAddress().getPort()),
+            S3StagingContractTest.ONE_ATTEMPT)) {
       for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
@@ -118,8 +117,6 @@ class S3FailureContractTest {
                               "bucket", "key", Duration.ofDays(8), null)))
               .code());
     } finally {
-      if (original == null) System.clearProperty(retryProperty);
-      else System.setProperty(retryProperty, original);
       server.stop(0);
     }
   }

@@ -26,12 +26,16 @@ import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
+import com.forwardmeasure.platform.retry.DependencyRetry;
 import com.google.api.gax.paging.Page;
+import com.google.api.gax.retrying.RetrySettings;
 import com.google.auth.Credentials;
 import com.google.auth.ServiceAccountSigner;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.NoCredentials;
 import com.google.cloud.ReadChannel;
+import com.google.cloud.http.HttpTransportOptions;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
@@ -65,8 +69,31 @@ public final class GcsStorageClient implements StorageClient {
   private final Storage storage;
   private final Credentials creds;
 
+  /**
+   * A client of the Google Cloud Storage service {@code config} names, retrying a failed call with
+   * the platform's dependency-retry setting this process's environment gives ({@link
+   * DependencyRetry#configured()}).
+   *
+   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
+   *     of the setting cannot be used
+   */
   public GcsStorageClient(NamedStorageClientConfig config) {
-    this(config, buildStorage(config));
+    this(config, DependencyRetry.configured());
+  }
+
+  /**
+   * A client of the Google Cloud Storage service {@code config} names. A call the library may
+   * repeat (its default retry strategy: idempotent calls only, on a 408, 429, 5xx or a connection
+   * failure) is made up to {@code retry.attempts()} times, waiting {@code retry.backoff()}'s
+   * initial, maximum and multiplier between attempts, with no total clock; after the last, the call
+   * fails with {@link StorageException} {@link
+   * com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}. The library draws its jitter
+   * itself, from none up to the whole wait, when the setting's jitter is above zero. Opening a
+   * connection takes at most {@code retry.connectTimeout()}; an answer is waited for however long
+   * it takes (no read timeout).
+   */
+  public GcsStorageClient(NamedStorageClientConfig config, DependencyRetry retry) {
+    this(config, buildStorage(config, retry));
   }
 
   private GcsStorageClient(NamedStorageClientConfig config, StorageAndCreds sc) {
@@ -609,6 +636,9 @@ public final class GcsStorageClient implements StorageClient {
         return StorageException.retryable(PROVIDER_ID, message, g);
       }
     }
+    if (StorageTransportFailures.temporary(e)) {
+      return StorageException.retryable(PROVIDER_ID, message, e);
+    }
     return StorageException.internal(PROVIDER_ID, message, e);
   }
 
@@ -643,12 +673,40 @@ public final class GcsStorageClient implements StorageClient {
     return difference == Long.MAX_VALUE ? Long.MAX_VALUE : difference + 1;
   }
 
-  private static StorageAndCreds buildStorage(NamedStorageClientConfig cfg) {
+  /** The library's retry settings with the platform setting's attempts and waits, no total. */
+  static RetrySettings retrySettings(DependencyRetry retry) {
+    var backoff = retry.backoff();
+    return StorageOptions.getDefaultRetrySettings().toBuilder()
+        .setMaxAttempts(retry.attempts())
+        .setInitialRetryDelayDuration(backoff.initial())
+        .setMaxRetryDelayDuration(backoff.maximum())
+        .setRetryDelayMultiplier(backoff.multiplier())
+        .setJittered(backoff.jitter() > 0 && !backoff.initial().isZero())
+        .setTotalTimeoutDuration(Duration.ZERO)
+        .build();
+  }
+
+  /**
+   * The library's HTTP transport, opening a connection within the platform's connect timeout and
+   * with no read timeout (0: none; the library's default cuts off an answer after 20 seconds).
+   */
+  static HttpTransportOptions transportOptions(DependencyRetry retry) {
+    long connect = retry.connectTimeout().toMillis();
+    return StorageOptions.getDefaultHttpTransportOptions().toBuilder()
+        .setConnectTimeout(connect > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) connect)
+        .setReadTimeout(0)
+        .build();
+  }
+
+  private static StorageAndCreds buildStorage(NamedStorageClientConfig cfg, DependencyRetry retry) {
     try {
       String projectId = cfg.properties().get("gcp.projectId");
       String credsPath = cfg.properties().get("gcp.credentialsPath");
 
-      StorageOptions.Builder builder = StorageOptions.newBuilder();
+      StorageOptions.Builder builder =
+          StorageOptions.newBuilder()
+              .setRetrySettings(retrySettings(retry))
+              .setTransportOptions(transportOptions(retry));
 
       Credentials creds;
       if (credsPath != null && !credsPath.isBlank()) {

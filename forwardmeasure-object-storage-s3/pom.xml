@@ -36,6 +36,12 @@
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>s3</artifactId>
     </dependency>
+    <!-- The SDK's own HTTP client (already its runtime default), built here so opening a
+         connection takes the platform's connect timeout and an answer has no socket timeout. -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>apache5-client</artifactId>
+    </dependency>
     <dependency>
       <groupId>com.forwardmeasure.testcontainers</groupId>
       <artifactId>forwardmeasure-testcontainers-minio</artifactId>

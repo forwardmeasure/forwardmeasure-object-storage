@@ -61,23 +61,21 @@ class S3StagingContractTest {
 
   private final FakeS3 fake = new FakeS3();
   private HttpServer server;
-  private String originalAttempts;
-  private final String attemptsProperty =
-      software.amazon.awssdk.core.SdkSystemSetting.AWS_MAX_ATTEMPTS.property();
+
+  /** One attempt, set through the platform's dependency-retry variables. */
+  static final com.forwardmeasure.platform.retry.DependencyRetry ONE_ATTEMPT =
+      com.forwardmeasure.platform.retry.DependencyRetry.fromEnvironment(
+          Map.of(com.forwardmeasure.platform.retry.DependencyRetry.ATTEMPTS, "1"));
 
   @BeforeEach
   void start() throws IOException {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/", fake::handle);
     server.start();
-    originalAttempts = System.getProperty(attemptsProperty);
-    System.setProperty(attemptsProperty, "1");
   }
 
   @AfterEach
   void stop() {
-    if (originalAttempts == null) System.clearProperty(attemptsProperty);
-    else System.setProperty(attemptsProperty, originalAttempts);
     server.stop(0);
   }
 
@@ -197,7 +195,8 @@ class S3StagingContractTest {
                       case "pathStyleAccess" -> Optional.of(true);
                       case "properties" -> Map.of();
                       default -> Optional.empty();
-                    }));
+                    }),
+        ONE_ATTEMPT);
   }
 
   /** S3's multipart-upload wire protocol, path-style, enough for the SDK's calls. */
