@@ -361,7 +361,11 @@ public interface StorageClient extends AutoCloseable {
     }
   }
 
-  record PresignGetRequest(String bucketName, String key, Duration expires) {
+  /**
+   * {@code versionId} names one version of the object (a GCS generation, an S3 or Azure version id)
+   * and the link reads exactly that version; null means the live version.
+   */
+  record PresignGetRequest(String bucketName, String key, Duration expires, String versionId) {
     public PresignGetRequest {
       if (bucketName == null || bucketName.isBlank()) {
         throw new IllegalArgumentException("bucketName is required");
@@ -372,6 +376,14 @@ public interface StorageClient extends AutoCloseable {
       if (expires == null || expires.isNegative() || expires.isZero()) {
         throw new IllegalArgumentException("expires must be > 0");
       }
+      if (versionId != null && versionId.isBlank()) {
+        throw new IllegalArgumentException("versionId must not be blank");
+      }
+    }
+
+    /** A link to the live version of the object. */
+    public PresignGetRequest(String bucketName, String key, Duration expires) {
+      this(bucketName, key, expires, null);
     }
   }
 

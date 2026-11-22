@@ -164,6 +164,22 @@ class S3StagingContractTest {
     }
   }
 
+  @Test
+  void aVersionLinkReadsExactlyThatVersion() {
+    try (var storage = client()) {
+      var version =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "bucket", "a.bin", java.time.Duration.ofHours(1), "v-7"));
+      var live =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "bucket", "a.bin", java.time.Duration.ofHours(1)));
+      assertTrue(version.uri().getRawQuery().contains("versionId=v-7"), version.uri().toString());
+      assertFalse(live.uri().getRawQuery().contains("versionId"), live.uri().toString());
+    }
+  }
+
   private S3StorageClient client() {
     String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
     return new S3StorageClient(

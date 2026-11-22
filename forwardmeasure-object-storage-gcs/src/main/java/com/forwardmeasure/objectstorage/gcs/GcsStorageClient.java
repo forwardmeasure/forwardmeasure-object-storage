@@ -458,7 +458,13 @@ public final class GcsStorageClient implements StorageClient {
 
   @Override
   public PresignedRequest presignGet(PresignGetRequest request) {
-    return signUrl(request.bucketName(), request.key(), request.expires(), HttpMethod.GET, null);
+    return signUrl(
+        request.bucketName(),
+        request.key(),
+        request.expires(),
+        HttpMethod.GET,
+        null,
+        request.versionId());
   }
 
   @Override
@@ -468,7 +474,8 @@ public final class GcsStorageClient implements StorageClient {
         request.key(),
         request.expires(),
         HttpMethod.PUT,
-        request.contentType());
+        request.contentType(),
+        null);
   }
 
   @Override
@@ -507,8 +514,17 @@ public final class GcsStorageClient implements StorageClient {
     return storage.get(info.getBlobId());
   }
 
+  /**
+   * {@code generation} (a version id), when given, is signed into the link as the {@code
+   * generation} query parameter, so the link reads exactly that generation.
+   */
   private PresignedRequest signUrl(
-      String bucket, String key, Duration expires, HttpMethod method, String contentType) {
+      String bucket,
+      String key,
+      Duration expires,
+      HttpMethod method,
+      String contentType,
+      String generation) {
     try {
       BlobInfo info = BlobInfo.newBuilder(BlobId.of(bucket, key)).build();
 
@@ -522,6 +538,9 @@ public final class GcsStorageClient implements StorageClient {
 
       if (creds instanceof ServiceAccountSigner signer) {
         options.add(SignUrlOption.signWith(signer));
+      }
+      if (generation != null) {
+        options.add(SignUrlOption.withQueryParams(Map.of("generation", generation)));
       }
 
       if (contentType != null && !contentType.isBlank()) {

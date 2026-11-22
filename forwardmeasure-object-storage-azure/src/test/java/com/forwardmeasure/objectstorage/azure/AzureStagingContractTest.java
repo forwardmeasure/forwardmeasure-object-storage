@@ -150,6 +150,29 @@ class AzureStagingContractTest {
     }
   }
 
+  @Test
+  void aVersionLinkReadsExactlyThatVersion() {
+    try (var storage = client()) {
+      String version = "2026-11-22T06:00:00.0000000Z";
+      var link =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "container", "a.bin", java.time.Duration.ofHours(1), version));
+      var live =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "container", "a.bin", java.time.Duration.ofHours(1)));
+      String query = link.uri().getRawQuery();
+      assertTrue(query.contains("versionid="), link.uri().toString());
+      // A version is signed as its own resource ("bv"), not the blob ("b").
+      assertTrue(query.contains("sr=bv"), link.uri().toString());
+      assertTrue(query.contains("sig="), link.uri().toString());
+      assertTrue(
+          live.uri().getRawQuery().contains("sr=b&") || live.uri().getRawQuery().endsWith("sr=b"));
+      assertTrue(!live.uri().getRawQuery().contains("versionid"), live.uri().toString());
+    }
+  }
+
   private AzureStorageClient client() {
     var sdk =
         new BlobServiceClientBuilder()

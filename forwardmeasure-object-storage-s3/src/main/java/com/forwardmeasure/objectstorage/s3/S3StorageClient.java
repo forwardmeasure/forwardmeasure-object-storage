@@ -558,6 +558,7 @@ public final class S3StorageClient implements StorageClient {
           software.amazon.awssdk.services.s3.model.GetObjectRequest.builder()
               .bucket(request.bucketName())
               .key(request.key())
+              .versionId(request.versionId())
               .build();
 
       GetObjectPresignRequest pr =

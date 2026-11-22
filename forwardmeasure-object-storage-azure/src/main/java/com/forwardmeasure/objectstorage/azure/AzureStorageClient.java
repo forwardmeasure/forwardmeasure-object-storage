@@ -579,11 +579,16 @@ public final class AzureStorageClient implements StorageClient {
   public PresignedRequest presignGet(PresignGetRequest request) {
     try {
       BlobClient blob = publicBlob(request.bucketName(), request.key());
+      // A version's client signs for that version (signed resource "bv") and its URL names it.
+      if (request.versionId() != null) blob = blob.getVersionClient(request.versionId());
       OffsetDateTime expiry = OffsetDateTime.now().plus(request.expires());
       BlobSasPermission permissions = new BlobSasPermission().setReadPermission(true);
       BlobServiceSasSignatureValues values = new BlobServiceSasSignatureValues(expiry, permissions);
       String sas = blob.generateSas(values);
-      return new PresignedRequest(java.net.URI.create(blob.getBlobUrl() + "?" + sas), Map.of());
+      // A version's URL already carries its versionid query parameter.
+      String url = blob.getBlobUrl();
+      return new PresignedRequest(
+          java.net.URI.create(url + (url.contains("?") ? "&" : "?") + sas), Map.of());
     } catch (BlobStorageException e) {
       throw mapException("Failed to presign GET: " + request.bucketName() + "/" + request.key(), e);
     }

@@ -18,6 +18,7 @@ package com.forwardmeasure.objectstorage.gcs;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -154,7 +155,40 @@ class GcsStagingContractTest {
     }
   }
 
+  @Test
+  void aVersionLinkReadsExactlyThatGeneration() throws Exception {
+    var keys = java.security.KeyPairGenerator.getInstance("RSA");
+    keys.initialize(2048);
+    var signer =
+        com.google.auth.oauth2.ServiceAccountCredentials.newBuilder()
+            .setClientEmail("signer@test-project.iam.gserviceaccount.com")
+            .setClientId("signer")
+            .setPrivateKey(keys.generateKeyPair().getPrivate())
+            .setPrivateKeyId("key-1")
+            .setProjectId("test-project")
+            .build();
+    try (var storage = client(signer)) {
+      var generation =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "bucket", "a.bin", java.time.Duration.ofHours(1), "1700000000000007"));
+      var live =
+          storage.presignGet(
+              new StorageClient.PresignGetRequest(
+                  "bucket", "a.bin", java.time.Duration.ofHours(1)));
+      assertTrue(
+          generation.uri().getRawQuery().contains("generation=1700000000000007"),
+          generation.uri().toString());
+      assertTrue(generation.uri().getRawQuery().contains("X-Goog-Signature="));
+      assertFalse(live.uri().getRawQuery().contains("generation"), live.uri().toString());
+    }
+  }
+
   private GcsStorageClient client() {
+    return client(NoCredentials.getInstance());
+  }
+
+  private GcsStorageClient client(com.google.auth.Credentials credentials) {
     String endpoint = fake.base;
     var sdk =
         StorageOptions.newBuilder()
@@ -177,7 +211,7 @@ class GcsStagingContractTest {
                       case "properties" -> Map.of("gcp.projectId", "test-project");
                       default -> Optional.empty();
                     });
-    return new GcsStorageClient(config, sdk, NoCredentials.getInstance());
+    return new GcsStorageClient(config, sdk, credentials);
   }
 
   /** The JSON API's resumable and multipart uploads, enough for the SDK's calls. */
