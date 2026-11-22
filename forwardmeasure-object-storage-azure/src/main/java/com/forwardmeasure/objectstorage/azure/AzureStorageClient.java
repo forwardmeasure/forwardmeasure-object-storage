@@ -38,6 +38,8 @@ import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
 import com.forwardmeasure.objectstorage.ObjectInfo;
+import com.forwardmeasure.objectstorage.StagedObject;
+import com.forwardmeasure.objectstorage.StagingParts;
 import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
@@ -45,6 +47,7 @@ import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -415,6 +418,93 @@ public final class AzureStorageClient implements StorageClient {
       throw StorageException.internal(
           PROVIDER_ID, "Failed to put object: " + request.bucketName() + "/" + request.key(), e);
     }
+  }
+
+  /** Azure's block count for one block blob. */
+  static final int MAXIMUM_BLOCKS = 50_000;
+
+  /** Azure's largest block (4,000 MiB). */
+  static final long LARGEST_BLOCK_BYTES = 4_000L * 1024 * 1024;
+
+  @Override
+  public StagedObject stage(StageRequest request, InputStream content) throws IOException {
+    var parts = new StagingParts(PROVIDER_ID, content, LARGEST_BLOCK_BYTES, MAXIMUM_BLOCKS);
+    StagingParts.Part first = parts.next();
+    String described = request.bucketName() + "/" + request.key();
+    if (first.last()) {
+      PutObjectResult put =
+          putObject(
+              PutObjectRequest.fromBytes(
+                  request.bucketName(),
+                  request.key(),
+                  first.bytes(),
+                  request.contentType(),
+                  request.userMetadata()));
+      return staged(request, parts, put.versionId(), put.etag());
+    }
+    // Blocks are uncommitted until the block list is: a failure before it creates no blob, and
+    // Azure discards the uncommitted blocks. The ids carry this upload's own prefix, so another
+    // upload of the same name cannot replace them.
+    String upload = java.util.UUID.randomUUID().toString();
+    try {
+      BlobContainerClient container = container(request.bucketName());
+      if (!container.exists())
+        throw StorageException.notFound(
+            PROVIDER_ID, "Bucket not found: " + request.bucketName(), null);
+      var blob = container.getBlobClient(request.key()).getBlockBlobClient();
+      var md5 = java.security.MessageDigest.getInstance("MD5");
+      List<String> blocks = new ArrayList<>();
+      for (StagingParts.Part part = first; part != null; part = parts.next()) {
+        part.feed(md5);
+        String id =
+            java.util.Base64.getEncoder()
+                .encodeToString(
+                    String.format("%s-%06d", upload, part.number())
+                        .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        List<java.nio.ByteBuffer> buffers = new ArrayList<>(part.chunks().size());
+        for (byte[] chunk : part.chunks()) buffers.add(java.nio.ByteBuffer.wrap(chunk));
+        blob.stageBlock(id, com.azure.core.util.BinaryData.fromListByteBuffer(buffers));
+        blocks.add(id);
+      }
+      BlobHttpHeaders headers = new BlobHttpHeaders().setContentMd5(md5.digest());
+      if (request.contentType() != null && !request.contentType().isBlank())
+        headers.setContentType(request.contentType());
+      // Bytes, headers and ownership metadata are committed together (see putObject).
+      var committed =
+          blob.commitBlockListWithResponse(
+                  new com.azure.storage.blob.options.BlockBlobCommitBlockListOptions(blocks)
+                      .setHeaders(headers)
+                      .setMetadata(request.userMetadata()),
+                  null,
+                  com.azure.core.util.Context.NONE)
+              .getValue();
+      return staged(request, parts, committed.getVersionId(), committed.getETag());
+    } catch (IOException | StorageException e) {
+      throw e;
+    } catch (BlobStorageException e) {
+      throw mapException("Failed to upload " + described, e);
+    } catch (Exception e) {
+      for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause())
+        if (cause instanceof BlobStorageException storage) {
+          StorageException mapped = mapException("Failed to upload " + described, storage);
+          mapped.addSuppressed(e);
+          throw mapped;
+        }
+      throw StorageException.internal(PROVIDER_ID, "Failed to upload " + described, e);
+    }
+  }
+
+  private static StagedObject staged(
+      StageRequest request, StagingParts parts, String versionId, String etag) {
+    return new StagedObject(
+        java.net.URI.create(
+            StorageClient.buildPlatformUri("azure", request.bucketName(), request.key())),
+        request.bucketName(),
+        request.key(),
+        versionId == null || versionId.isBlank() ? null : versionId,
+        etag,
+        parts.size(),
+        parts.sha256());
   }
 
   /** One forward pass over a caller-owned stream; no plaintext staging or ownership transfer. */

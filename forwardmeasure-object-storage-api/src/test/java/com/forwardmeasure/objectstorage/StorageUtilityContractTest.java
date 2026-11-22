@@ -16,7 +16,6 @@
  */
 package com.forwardmeasure.objectstorage;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,58 +23,14 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class StorageUtilityContractTest {
-  @Test
-  void uploadBufferIsCompleteAndDeletedOnBothSuccessAndProviderFailure() throws Exception {
-    for (boolean fail : List.of(false, true)) {
-      var path = new AtomicReference<Path>();
-      var closed = new java.util.concurrent.atomic.AtomicBoolean();
-      var input =
-          new ByteArrayInputStream(new byte[] {1, 2, 3}) {
-            @Override
-            public void close() throws IOException {
-              closed.set(true);
-              super.close();
-            }
-          };
-      var providerFailure = StorageException.retryable("s3", "upload unavailable", null);
-      var action =
-          (java.util.function.BiFunction<Path, Long, String>)
-              (file, size) -> {
-                path.set(file);
-                assertEquals(3L, size);
-                assertTrue(closed.get(), "Input must be closed before provider upload starts");
-                try {
-                  assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(file));
-                } catch (IOException error) {
-                  throw new AssertionError(error);
-                }
-                if (fail) throw providerFailure;
-                return "uploaded";
-              };
-      if (fail)
-        assertSame(
-            providerFailure,
-            assertThrows(
-                StorageException.class,
-                () -> StorageClient.bufferAndUpload(input, "storage-contract", ".bin", action)));
-      else
-        assertEquals(
-            "uploaded", StorageClient.bufferAndUpload(input, "storage-contract", ".bin", action));
-      assertFalse(Files.exists(path.get()));
-    }
-  }
-
   @Test
   void bestEffortDeleteTargetsOnlyValidObjectsAndDoesNotMaskOtherCleanup() {
     var deleted = new ArrayList<StorageClient.DeleteObjectRequest>();

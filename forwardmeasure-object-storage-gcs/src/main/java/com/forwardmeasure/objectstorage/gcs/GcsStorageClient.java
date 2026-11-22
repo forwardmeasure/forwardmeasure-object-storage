@@ -20,6 +20,8 @@ import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
 import com.forwardmeasure.objectstorage.ObjectInfo;
+import com.forwardmeasure.objectstorage.StagedObject;
+import com.forwardmeasure.objectstorage.StagingParts;
 import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
@@ -357,6 +359,88 @@ public final class GcsStorageClient implements StorageClient {
     } catch (Exception e) {
       throw mapException("Failed to put object: " + request.bucketName() + "/" + request.key(), e);
     }
+  }
+
+  @Override
+  public StagedObject stage(StageRequest request, InputStream content) throws IOException {
+    // GCS has no part count: every part is the initial length, and the resumable upload sends it
+    // in its own chunks as it is written.
+    var parts = new StagingParts(PROVIDER_ID, content, StagingParts.INITIAL_PART_BYTES, 0);
+    StagingParts.Part first = parts.next();
+    BlobInfo.Builder builder = BlobInfo.newBuilder(BlobId.of(request.bucketName(), request.key()));
+    if (request.contentType() != null && !request.contentType().isBlank())
+      builder.setContentType(request.contentType());
+    if (!request.userMetadata().isEmpty()) builder.setMetadata(request.userMetadata());
+    BlobInfo info = builder.build();
+    String described = request.bucketName() + "/" + request.key();
+    if (first.last()) {
+      try {
+        Blob blob = storage.create(info, first.bytes());
+        return staged(request, parts, blob.getGeneration(), blob.getEtag());
+      } catch (Exception e) {
+        throw mapException("Failed to put object: " + described, e);
+      }
+    }
+    com.google.cloud.storage.BlobWriteSession session;
+    java.nio.channels.WritableByteChannel channel;
+    try {
+      session = storage.blobWriteSession(info);
+      channel = session.open();
+    } catch (Exception e) {
+      throw storageFailure("Failed to start the upload of " + described, e);
+    }
+    // A failure leaves the channel open: closing it would finalise the bytes written so far as the
+    // object. A resumable session that is never finalised creates no object.
+    for (StagingParts.Part part = first; part != null; part = parts.next()) {
+      try {
+        for (byte[] chunk : part.chunks()) {
+          var buffer = java.nio.ByteBuffer.wrap(chunk);
+          while (buffer.hasRemaining()) channel.write(buffer);
+        }
+      } catch (Exception e) {
+        throw storageFailure("Failed to upload " + described, e);
+      }
+    }
+    try {
+      channel.close();
+      BlobInfo written = session.getResult().get();
+      return staged(request, parts, written.getGeneration(), written.getEtag());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw StorageException.internal(
+          PROVIDER_ID, "Interrupted while finishing the upload of " + described, interrupted);
+    } catch (Exception e) {
+      throw storageFailure("Failed to finish the upload of " + described, e);
+    }
+  }
+
+  /** The Google storage failure inside a channel's or future's wrapping, by its code. */
+  private StorageException storageFailure(String message, Exception e) {
+    for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+      if (cause instanceof com.google.cloud.storage.StorageException g)
+        return withCause(mapException(message, g), e);
+      if (cause instanceof StorageException ours) return ours;
+    }
+    return StorageException.internal(PROVIDER_ID, message, e);
+  }
+
+  /** Keeps the outer wrapping too, so no exception information is lost. */
+  private static StorageException withCause(StorageException mapped, Exception outer) {
+    if (mapped.getCause() != outer) mapped.addSuppressed(outer);
+    return mapped;
+  }
+
+  private StagedObject staged(
+      StageRequest request, StagingParts parts, Long generation, String etag) {
+    return new StagedObject(
+        URI.create(
+            StorageClient.buildPlatformUri(config.backend(), request.bucketName(), request.key())),
+        request.bucketName(),
+        request.key(),
+        generation == null ? null : String.valueOf(generation),
+        etag,
+        parts.size(),
+        parts.sha256());
   }
 
   @Override

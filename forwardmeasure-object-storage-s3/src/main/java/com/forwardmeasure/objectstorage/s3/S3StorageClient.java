@@ -20,16 +20,24 @@ import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
 import com.forwardmeasure.objectstorage.ObjectInfo;
+import com.forwardmeasure.objectstorage.StagedObject;
+import com.forwardmeasure.objectstorage.StagingParts;
 import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.zip.CRC32C;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -39,12 +47,19 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyExistsException;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
 import software.amazon.awssdk.services.s3.model.BucketLocationConstraint;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
+import software.amazon.awssdk.services.s3.model.ChecksumType;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateBucketConfiguration;
+import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -58,6 +73,8 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.UploadPartRequest;
+import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
@@ -67,6 +84,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 public final class S3StorageClient implements StorageClient {
 
   private static final String PROVIDER = "s3";
+  private static final Logger LOG = LoggerFactory.getLogger(S3StorageClient.class);
 
   private final NamedStorageClientConfig config;
   private final S3Client s3;
@@ -389,6 +407,127 @@ public final class S3StorageClient implements StorageClient {
     } catch (Exception e) {
       throw mapException("Failed to put object: " + request.bucketName() + "/" + request.key(), e);
     }
+  }
+
+  /** S3's part count for one multipart upload. */
+  static final int MAXIMUM_PARTS = 10_000;
+
+  /** S3's largest part. */
+  static final long LARGEST_PART_BYTES = 5L * 1024 * 1024 * 1024;
+
+  @Override
+  public StagedObject stage(StageRequest request, InputStream content) throws IOException {
+    var parts = new StagingParts(PROVIDER, content, LARGEST_PART_BYTES, MAXIMUM_PARTS);
+    StagingParts.Part first = parts.next();
+    if (first.last()) {
+      PutObjectResult put =
+          putObject(
+              PutObjectRequest.fromBytes(
+                  request.bucketName(),
+                  request.key(),
+                  first.bytes(),
+                  request.contentType(),
+                  request.userMetadata()));
+      return staged(request, parts, put.versionId(), put.etag());
+    }
+    String uploadId;
+    try {
+      uploadId =
+          s3.createMultipartUpload(
+                  CreateMultipartUploadRequest.builder()
+                      .bucket(request.bucketName())
+                      .key(request.key())
+                      .contentType(request.contentType())
+                      .metadata(request.userMetadata())
+                      // The same full-object CRC32C a single PUT records, so readers pin and
+                      // verify a streamed object as they do any other.
+                      .checksumAlgorithm(ChecksumAlgorithm.CRC32_C)
+                      .checksumType(ChecksumType.FULL_OBJECT)
+                      .build())
+              .uploadId();
+    } catch (Exception e) {
+      throw mapException(
+          "Failed to start the upload of " + request.bucketName() + "/" + request.key(), e);
+    }
+    try {
+      var crc32c = new CRC32C();
+      List<CompletedPart> completed = new ArrayList<>();
+      for (StagingParts.Part part = first; part != null; part = parts.next()) {
+        part.feed(crc32c);
+        StagingParts.Part sent = part;
+        UploadPartResponse uploaded =
+            s3.uploadPart(
+                UploadPartRequest.builder()
+                    .bucket(request.bucketName())
+                    .key(request.key())
+                    .uploadId(uploadId)
+                    .partNumber(part.number())
+                    .contentLength(part.length())
+                    .checksumAlgorithm(ChecksumAlgorithm.CRC32_C)
+                    .build(),
+                RequestBody.fromContentProvider(
+                    sent::stream, sent.length(), "application/octet-stream"));
+        completed.add(
+            CompletedPart.builder()
+                .partNumber(part.number())
+                .eTag(uploaded.eTag())
+                .checksumCRC32C(uploaded.checksumCRC32C())
+                .build());
+      }
+      CompleteMultipartUploadResponse done =
+          s3.completeMultipartUpload(
+              CompleteMultipartUploadRequest.builder()
+                  .bucket(request.bucketName())
+                  .key(request.key())
+                  .uploadId(uploadId)
+                  .multipartUpload(CompletedMultipartUpload.builder().parts(completed).build())
+                  .checksumType(ChecksumType.FULL_OBJECT)
+                  .checksumCRC32C(
+                      Base64.getEncoder()
+                          .encodeToString(
+                              ByteBuffer.allocate(4).putInt((int) crc32c.getValue()).array()))
+                  .build());
+      return staged(request, parts, done.versionId(), done.eTag());
+    } catch (IOException | RuntimeException e) {
+      abort(request, uploadId, e);
+      if (e instanceof IOException io) throw io;
+      if (e instanceof StorageException storage) throw storage;
+      throw mapException("Failed to upload " + request.bucketName() + "/" + request.key(), e);
+    }
+  }
+
+  /** Nothing of a failed upload stays: its uploaded parts go with it. */
+  private void abort(StageRequest request, String uploadId, Exception failure) {
+    try {
+      s3.abortMultipartUpload(
+          AbortMultipartUploadRequest.builder()
+              .bucket(request.bucketName())
+              .key(request.key())
+              .uploadId(uploadId)
+              .build());
+    } catch (Exception abortFailure) {
+      failure.addSuppressed(abortFailure);
+      LOG.warn(
+          "Could not abort the failed upload {} of {}/{}: its uploaded parts stay (no object is"
+              + " created) until the upload is aborted",
+          uploadId,
+          request.bucketName(),
+          request.key(),
+          abortFailure);
+    }
+  }
+
+  private StagedObject staged(
+      StageRequest request, StagingParts parts, String versionId, String etag) {
+    return new StagedObject(
+        URI.create(
+            StorageClient.buildPlatformUri(config.backend(), request.bucketName(), request.key())),
+        request.bucketName(),
+        request.key(),
+        versionId == null || versionId.isBlank() ? null : versionId,
+        etag,
+        parts.size(),
+        parts.sha256());
   }
 
   @Override
