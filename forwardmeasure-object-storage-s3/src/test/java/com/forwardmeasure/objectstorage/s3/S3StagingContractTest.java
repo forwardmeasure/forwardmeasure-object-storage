@@ -115,6 +115,10 @@ class S3StagingContractTest {
       assertArrayEquals(content, fake.objects.get("/bucket/small.bin"));
       assertEquals("v-put", staged.versionId());
       assertEquals(sha256(content), staged.sha256());
+      try (var read = storage.open(staged)) {
+        assertEquals(staged.versionId(), read.metadata().versionId().orElseThrow());
+        assertArrayEquals(content, read.content().readAllBytes());
+      }
     }
   }
 
@@ -214,7 +218,13 @@ class S3StagingContractTest {
       String path = exchange.getRequestURI().getPath();
       String query = Optional.ofNullable(exchange.getRequestURI().getRawQuery()).orElse("");
       byte[] body = decode(exchange);
-      if (method.equals("POST") && query.startsWith("uploads")) {
+      if (method.equals("GET") && List.of(query.split("&")).contains("versionId=v-put")) {
+        byte[] pinned = objects.get(path);
+        exchange.getResponseHeaders().set("x-amz-version-id", "v-put");
+        exchange.sendResponseHeaders(200, pinned.length);
+        exchange.getResponseBody().write(pinned);
+        exchange.close();
+      } else if (method.equals("POST") && query.startsWith("uploads")) {
         exchange
             .getRequestHeaders()
             .forEach((k, v) -> initiateHeaders.put(k.toLowerCase(), v.get(0)));

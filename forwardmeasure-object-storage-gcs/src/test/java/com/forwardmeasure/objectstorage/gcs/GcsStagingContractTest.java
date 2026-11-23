@@ -109,6 +109,12 @@ class GcsStagingContractTest {
               .contains(new String(content, StandardCharsets.ISO_8859_1)));
       assertEquals("1700000000000001", staged.versionId());
       assertEquals(sha256(content), staged.sha256());
+      // The multipart fixture keeps the full MIME envelope. Supply the object's bytes on download.
+      fake.downloads.put("small.bin", content);
+      try (var read = storage.open(staged)) {
+        assertEquals(staged.versionId(), read.metadata().versionId().orElseThrow());
+        assertArrayEquals(content, read.content().readAllBytes());
+      }
     }
   }
 
@@ -218,6 +224,7 @@ class GcsStagingContractTest {
   static final class FakeGcs {
     volatile String base;
     final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+    final Map<String, byte[]> downloads = new ConcurrentHashMap<>();
     final Map<String, ByteArrayOutputStream> sessions = new ConcurrentHashMap<>();
     final List<String> startBodies = new CopyOnWriteArrayList<>();
     final List<String> chunks = new CopyOnWriteArrayList<>();
@@ -244,7 +251,22 @@ class GcsStagingContractTest {
         body =
             new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(body))
                 .readAllBytes();
-      if (method.equals("POST") && query.contains("uploadType=resumable")) {
+      if (method.equals("GET")
+          && List.of(query.split("&")).contains("generation=1700000000000001")) {
+        String path = exchange.getRequestURI().getPath();
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        byte[] pinned = downloads.get(name);
+        if (query.contains("alt=media")) {
+          exchange
+              .getResponseHeaders()
+              .set("Content-Range", "bytes 0-" + (pinned.length - 1) + "/" + pinned.length);
+          exchange.sendResponseHeaders(206, pinned.length);
+          exchange.getResponseBody().write(pinned);
+          exchange.close();
+        } else {
+          json(exchange, 200, object(name, pinned.length));
+        }
+      } else if (method.equals("POST") && query.contains("uploadType=resumable")) {
         String metadata = new String(body, StandardCharsets.UTF_8);
         startBodies.add(metadata);
         String name = field(metadata, "name");

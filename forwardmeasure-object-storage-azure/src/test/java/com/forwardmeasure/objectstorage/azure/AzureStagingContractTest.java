@@ -108,6 +108,22 @@ class AzureStagingContractTest {
   }
 
   @Test
+  void aStagedBlobIsReadAtItsRecordedVersion() throws Exception {
+    byte[] content = random(1_000);
+    try (var storage = client()) {
+      var staged =
+          storage.stage(
+              new StorageClient.StageRequest("bucket", "small.bin", null, Map.of()),
+              trickle(content));
+      assertEquals("version-put", staged.versionId());
+      try (var read = storage.open(staged)) {
+        assertEquals(staged.versionId(), read.metadata().versionId().orElseThrow());
+        assertArrayEquals(content, read.content().readAllBytes());
+      }
+    }
+  }
+
+  @Test
   void aFailingIncomingStreamCommitsNothingAndReachesTheCaller() throws Exception {
     byte[] content = random(8 * MIB + 100);
     InputStream failsLate =
@@ -215,7 +231,26 @@ class AzureStagingContractTest {
       String path = exchange.getRequestURI().getPath();
       String query = Optional.ofNullable(exchange.getRequestURI().getRawQuery()).orElse("");
       byte[] body = exchange.getRequestBody().readAllBytes();
-      if (method.equals("GET") || method.equals("HEAD")) {
+      if ((method.equals("GET") || method.equals("HEAD")) && objects.containsKey(path)) {
+        if (!List.of(query.split("&")).contains("versionid=version-put")) {
+          reply(exchange, 404, "BlobNotFound");
+          return;
+        }
+        byte[] pinned = objects.get(path);
+        var headers = exchange.getResponseHeaders();
+        headers.set("x-ms-version-id", "version-put");
+        headers.set("x-ms-blob-type", "BlockBlob");
+        headers.set("Content-Length", Integer.toString(pinned.length));
+        if (method.equals("HEAD")) {
+          reply(exchange, 200, null);
+        } else {
+          headers.set("ETag", "\"etag-1\"");
+          headers.set("Content-Range", "bytes 0-" + (pinned.length - 1) + "/" + pinned.length);
+          exchange.sendResponseHeaders(206, pinned.length);
+          exchange.getResponseBody().write(pinned);
+          exchange.close();
+        }
+      } else if (method.equals("GET") || method.equals("HEAD")) {
         // Container properties: it exists.
         reply(exchange, 200, null);
       } else if (method.equals("PUT")
