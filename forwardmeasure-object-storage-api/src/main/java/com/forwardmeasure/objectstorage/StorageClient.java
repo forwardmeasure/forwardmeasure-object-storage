@@ -16,11 +16,10 @@
  */
 package com.forwardmeasure.objectstorage;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +74,58 @@ public interface StorageClient extends AutoCloseable {
   PutObjectResult putObject(PutObjectRequest request) throws StorageException;
 
   void deleteObject(DeleteObjectRequest request) throws StorageException;
+
+  /**
+   * Streams {@code content} into a new object as it arrives: the stream is read one part at a time
+   * ({@link StagingParts}) and each part is uploaded as it is read (S3 multipart upload, GCS
+   * resumable upload, Azure staged blocks), with the size and SHA-256 taken on the way. Memory
+   * holds one part; nothing is written to disk. Content shorter than one part is one ordinary
+   * write. On any failure nothing is left behind (an unfinished multipart upload is aborted; an
+   * unfinalised GCS session or an uncommitted Azure block list creates no object). The stream is
+   * read to its end and not closed.
+   *
+   * @return the reference to the exact version written
+   * @throws IOException when {@code content} fails
+   * @throws StorageException when storage fails, by its {@link StorageErrorCode}
+   */
+  StagedObject stage(StageRequest request, InputStream content) throws IOException;
+
+  /**
+   * Reads the exact version {@code staged} names, checking its size and SHA-256 as it is read
+   * ({@link VerifyingInputStream}, failing with {@link StoredContentMismatchException}).
+   */
+  default StorageObject open(StagedObject staged) throws StorageException {
+    StorageObject stored =
+        getObject(
+            GetObjectRequest.ofVersion(staged.bucketName(), staged.key(), staged.versionId()));
+    InputStream verified = new VerifyingInputStream(stored.content(), staged);
+    return new StorageObject() {
+      @Override
+      public String bucketName() {
+        return stored.bucketName();
+      }
+
+      @Override
+      public String key() {
+        return stored.key();
+      }
+
+      @Override
+      public ObjectMetadata metadata() {
+        return stored.metadata();
+      }
+
+      @Override
+      public InputStream content() {
+        return verified;
+      }
+
+      @Override
+      public void close() {
+        stored.close();
+      }
+    };
+  }
 
   // =========================
   // URLs (optional capability per provider)
@@ -275,6 +326,20 @@ public interface StorageClient extends AutoCloseable {
 
   record PutObjectResult(String bucketName, String key, String etag, String versionId) {}
 
+  /** Where {@link #stage} writes, and what is written with the object. */
+  record StageRequest(
+      String bucketName, String key, String contentType, Map<String, String> userMetadata) {
+    public StageRequest {
+      if (bucketName == null || bucketName.isBlank()) {
+        throw new IllegalArgumentException("bucketName is required");
+      }
+      if (key == null || key.isBlank()) {
+        throw new IllegalArgumentException("key is required");
+      }
+      userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+    }
+  }
+
   /**
    * An exact version/generation is required for durable cleanup of a previously recorded object.
    */
@@ -296,7 +361,11 @@ public interface StorageClient extends AutoCloseable {
     }
   }
 
-  record PresignGetRequest(String bucketName, String key, Duration expires) {
+  /**
+   * {@code versionId} names one version of the object (a GCS generation, an S3 or Azure version id)
+   * and the link reads exactly that version; null means the live version.
+   */
+  record PresignGetRequest(String bucketName, String key, Duration expires, String versionId) {
     public PresignGetRequest {
       if (bucketName == null || bucketName.isBlank()) {
         throw new IllegalArgumentException("bucketName is required");
@@ -307,6 +376,14 @@ public interface StorageClient extends AutoCloseable {
       if (expires == null || expires.isNegative() || expires.isZero()) {
         throw new IllegalArgumentException("expires must be > 0");
       }
+      if (versionId != null && versionId.isBlank()) {
+        throw new IllegalArgumentException("versionId must not be blank");
+      }
+    }
+
+    /** A link to the live version of the object. */
+    public PresignGetRequest(String bucketName, String key, Duration expires) {
+      this(bucketName, key, expires, null);
     }
   }
 
@@ -348,29 +425,6 @@ public interface StorageClient extends AutoCloseable {
               throw new IllegalArgumentException("Unsupported object-storage backend: " + backend);
         };
     return scheme + "://" + bucket + "/" + key;
-  }
-
-  /**
-   * Buffers an unknown-length InputStream to a temp file, invokes the provided upload action with
-   * the buffered file size, then deletes the temp file. The action receives the temp file path and
-   * its size in bytes.
-   */
-  static <T> T bufferAndUpload(
-      InputStream stream,
-      String tempPrefix,
-      String tempSuffix,
-      java.util.function.BiFunction<Path, Long, T> uploadAction)
-      throws java.io.IOException {
-    Path tempFile = Files.createTempFile(tempPrefix, tempSuffix);
-    try {
-      long size;
-      try (InputStream in = stream) {
-        size = Files.copy(in, tempFile, StandardCopyOption.REPLACE_EXISTING);
-      }
-      return uploadAction.apply(tempFile, size);
-    } finally {
-      Files.deleteIfExists(tempFile);
-    }
   }
 
   /**

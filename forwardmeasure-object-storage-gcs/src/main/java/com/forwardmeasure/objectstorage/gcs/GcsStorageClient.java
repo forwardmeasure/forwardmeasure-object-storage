@@ -20,16 +20,22 @@ import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
 import com.forwardmeasure.objectstorage.ObjectInfo;
+import com.forwardmeasure.objectstorage.StagedObject;
+import com.forwardmeasure.objectstorage.StagingParts;
 import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
+import com.forwardmeasure.platform.retry.DependencyRetry;
 import com.google.api.gax.paging.Page;
+import com.google.api.gax.retrying.RetrySettings;
 import com.google.auth.Credentials;
 import com.google.auth.ServiceAccountSigner;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.NoCredentials;
 import com.google.cloud.ReadChannel;
+import com.google.cloud.http.HttpTransportOptions;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
@@ -63,8 +69,31 @@ public final class GcsStorageClient implements StorageClient {
   private final Storage storage;
   private final Credentials creds;
 
+  /**
+   * A client of the Google Cloud Storage service {@code config} names, retrying a failed call with
+   * the platform's dependency-retry setting this process's environment gives ({@link
+   * DependencyRetry#configured()}).
+   *
+   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
+   *     of the setting cannot be used
+   */
   public GcsStorageClient(NamedStorageClientConfig config) {
-    this(config, buildStorage(config));
+    this(config, DependencyRetry.configured());
+  }
+
+  /**
+   * A client of the Google Cloud Storage service {@code config} names. A call the library may
+   * repeat (its default retry strategy: idempotent calls only, on a 408, 429, 5xx or a connection
+   * failure) is made up to {@code retry.attempts()} times, waiting {@code retry.backoff()}'s
+   * initial, maximum and multiplier between attempts, with no total clock; after the last, the call
+   * fails with {@link StorageException} {@link
+   * com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}. The library draws its jitter
+   * itself, from none up to the whole wait, when the setting's jitter is above zero. Opening a
+   * connection takes at most {@code retry.connectTimeout()}; an answer is waited for however long
+   * it takes (no read timeout).
+   */
+  public GcsStorageClient(NamedStorageClientConfig config, DependencyRetry retry) {
+    this(config, buildStorage(config, retry));
   }
 
   private GcsStorageClient(NamedStorageClientConfig config, StorageAndCreds sc) {
@@ -360,6 +389,88 @@ public final class GcsStorageClient implements StorageClient {
   }
 
   @Override
+  public StagedObject stage(StageRequest request, InputStream content) throws IOException {
+    // GCS has no part count: every part is the initial length, and the resumable upload sends it
+    // in its own chunks as it is written.
+    var parts = new StagingParts(PROVIDER_ID, content, StagingParts.INITIAL_PART_BYTES, 0);
+    StagingParts.Part first = parts.next();
+    BlobInfo.Builder builder = BlobInfo.newBuilder(BlobId.of(request.bucketName(), request.key()));
+    if (request.contentType() != null && !request.contentType().isBlank())
+      builder.setContentType(request.contentType());
+    if (!request.userMetadata().isEmpty()) builder.setMetadata(request.userMetadata());
+    BlobInfo info = builder.build();
+    String described = request.bucketName() + "/" + request.key();
+    if (first.last()) {
+      try {
+        Blob blob = storage.create(info, first.bytes());
+        return staged(request, parts, blob.getGeneration(), blob.getEtag());
+      } catch (Exception e) {
+        throw mapException("Failed to put object: " + described, e);
+      }
+    }
+    com.google.cloud.storage.BlobWriteSession session;
+    java.nio.channels.WritableByteChannel channel;
+    try {
+      session = storage.blobWriteSession(info);
+      channel = session.open();
+    } catch (Exception e) {
+      throw storageFailure("Failed to start the upload of " + described, e);
+    }
+    // A failure leaves the channel open: closing it would finalise the bytes written so far as the
+    // object. A resumable session that is never finalised creates no object.
+    for (StagingParts.Part part = first; part != null; part = parts.next()) {
+      try {
+        for (byte[] chunk : part.chunks()) {
+          var buffer = java.nio.ByteBuffer.wrap(chunk);
+          while (buffer.hasRemaining()) channel.write(buffer);
+        }
+      } catch (Exception e) {
+        throw storageFailure("Failed to upload " + described, e);
+      }
+    }
+    try {
+      channel.close();
+      BlobInfo written = session.getResult().get();
+      return staged(request, parts, written.getGeneration(), written.getEtag());
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw StorageException.internal(
+          PROVIDER_ID, "Interrupted while finishing the upload of " + described, interrupted);
+    } catch (Exception e) {
+      throw storageFailure("Failed to finish the upload of " + described, e);
+    }
+  }
+
+  /** The Google storage failure inside a channel's or future's wrapping, by its code. */
+  private StorageException storageFailure(String message, Exception e) {
+    for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+      if (cause instanceof com.google.cloud.storage.StorageException g)
+        return withCause(mapException(message, g), e);
+      if (cause instanceof StorageException ours) return ours;
+    }
+    return StorageException.internal(PROVIDER_ID, message, e);
+  }
+
+  /** Keeps the outer wrapping too, so no exception information is lost. */
+  private static StorageException withCause(StorageException mapped, Exception outer) {
+    if (mapped.getCause() != outer) mapped.addSuppressed(outer);
+    return mapped;
+  }
+
+  private StagedObject staged(
+      StageRequest request, StagingParts parts, Long generation, String etag) {
+    return new StagedObject(
+        URI.create(
+            StorageClient.buildPlatformUri(config.backend(), request.bucketName(), request.key())),
+        request.bucketName(),
+        request.key(),
+        generation == null ? null : String.valueOf(generation),
+        etag,
+        parts.size(),
+        parts.sha256());
+  }
+
+  @Override
   public void deleteObject(DeleteObjectRequest request) {
     try {
       storage.delete(blobId(request.bucketName(), request.key(), request.versionId()));
@@ -374,7 +485,13 @@ public final class GcsStorageClient implements StorageClient {
 
   @Override
   public PresignedRequest presignGet(PresignGetRequest request) {
-    return signUrl(request.bucketName(), request.key(), request.expires(), HttpMethod.GET, null);
+    return signUrl(
+        request.bucketName(),
+        request.key(),
+        request.expires(),
+        HttpMethod.GET,
+        null,
+        request.versionId());
   }
 
   @Override
@@ -384,7 +501,8 @@ public final class GcsStorageClient implements StorageClient {
         request.key(),
         request.expires(),
         HttpMethod.PUT,
-        request.contentType());
+        request.contentType(),
+        null);
   }
 
   @Override
@@ -423,8 +541,17 @@ public final class GcsStorageClient implements StorageClient {
     return storage.get(info.getBlobId());
   }
 
+  /**
+   * {@code generation} (a version id), when given, is signed into the link as the {@code
+   * generation} query parameter, so the link reads exactly that generation.
+   */
   private PresignedRequest signUrl(
-      String bucket, String key, Duration expires, HttpMethod method, String contentType) {
+      String bucket,
+      String key,
+      Duration expires,
+      HttpMethod method,
+      String contentType,
+      String generation) {
     try {
       BlobInfo info = BlobInfo.newBuilder(BlobId.of(bucket, key)).build();
 
@@ -438,6 +565,9 @@ public final class GcsStorageClient implements StorageClient {
 
       if (creds instanceof ServiceAccountSigner signer) {
         options.add(SignUrlOption.signWith(signer));
+      }
+      if (generation != null) {
+        options.add(SignUrlOption.withQueryParams(Map.of("generation", generation)));
       }
 
       if (contentType != null && !contentType.isBlank()) {
@@ -506,6 +636,9 @@ public final class GcsStorageClient implements StorageClient {
         return StorageException.retryable(PROVIDER_ID, message, g);
       }
     }
+    if (StorageTransportFailures.temporary(e)) {
+      return StorageException.retryable(PROVIDER_ID, message, e);
+    }
     return StorageException.internal(PROVIDER_ID, message, e);
   }
 
@@ -540,12 +673,40 @@ public final class GcsStorageClient implements StorageClient {
     return difference == Long.MAX_VALUE ? Long.MAX_VALUE : difference + 1;
   }
 
-  private static StorageAndCreds buildStorage(NamedStorageClientConfig cfg) {
+  /** The library's retry settings with the platform setting's attempts and waits, no total. */
+  static RetrySettings retrySettings(DependencyRetry retry) {
+    var backoff = retry.backoff();
+    return StorageOptions.getDefaultRetrySettings().toBuilder()
+        .setMaxAttempts(retry.attempts())
+        .setInitialRetryDelayDuration(backoff.initial())
+        .setMaxRetryDelayDuration(backoff.maximum())
+        .setRetryDelayMultiplier(backoff.multiplier())
+        .setJittered(backoff.jitter() > 0 && !backoff.initial().isZero())
+        .setTotalTimeoutDuration(Duration.ZERO)
+        .build();
+  }
+
+  /**
+   * The library's HTTP transport, opening a connection within the platform's connect timeout and
+   * with no read timeout (0: none; the library's default cuts off an answer after 20 seconds).
+   */
+  static HttpTransportOptions transportOptions(DependencyRetry retry) {
+    long connect = retry.connectTimeout().toMillis();
+    return StorageOptions.getDefaultHttpTransportOptions().toBuilder()
+        .setConnectTimeout(connect > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) connect)
+        .setReadTimeout(0)
+        .build();
+  }
+
+  private static StorageAndCreds buildStorage(NamedStorageClientConfig cfg, DependencyRetry retry) {
     try {
       String projectId = cfg.properties().get("gcp.projectId");
       String credsPath = cfg.properties().get("gcp.credentialsPath");
 
-      StorageOptions.Builder builder = StorageOptions.newBuilder();
+      StorageOptions.Builder builder =
+          StorageOptions.newBuilder()
+              .setRetrySettings(retrySettings(retry))
+              .setTransportOptions(transportOptions(retry));
 
       Credentials creds;
       if (credsPath != null && !credsPath.isBlank()) {

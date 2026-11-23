@@ -20,31 +20,57 @@ import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
 import com.forwardmeasure.objectstorage.ObjectInfo;
+import com.forwardmeasure.objectstorage.StagedObject;
+import com.forwardmeasure.objectstorage.StagingParts;
 import com.forwardmeasure.objectstorage.StorageClient;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
+import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
+import com.forwardmeasure.platform.retry.Backoff;
+import com.forwardmeasure.platform.retry.DependencyRetry;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.zip.CRC32C;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.retries.StandardRetryStrategy;
+import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyExistsException;
 import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException;
 import software.amazon.awssdk.services.s3.model.BucketLocationConstraint;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
+import software.amazon.awssdk.services.s3.model.ChecksumType;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateBucketConfiguration;
+import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
@@ -58,6 +84,8 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.UploadPartRequest;
+import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedGetObjectRequest;
@@ -67,14 +95,36 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 public final class S3StorageClient implements StorageClient {
 
   private static final String PROVIDER = "s3";
+  private static final Logger LOG = LoggerFactory.getLogger(S3StorageClient.class);
 
   private final NamedStorageClientConfig config;
   private final S3Client s3;
   private final S3Presigner presigner;
 
+  /**
+   * A client of the S3-compatible service {@code config} names, retrying a failed call with the
+   * platform's dependency-retry setting this process's environment gives ({@link
+   * DependencyRetry#configured()}).
+   *
+   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
+   *     of the setting cannot be used
+   */
   public S3StorageClient(NamedStorageClientConfig config) {
+    this(config, DependencyRetry.configured());
+  }
+
+  /**
+   * A client of the S3-compatible service {@code config} names. A call the SDK may repeat (its
+   * standard retry conditions: a 5xx, throttling, a connection or I/O failure) is made up to {@code
+   * retry.attempts()} times, waiting {@code retry.backoff()} between attempts (the SDK's retry
+   * quota off, so the setting alone bounds it); after the last, the call fails with {@link
+   * StorageException} {@link com.forwardmeasure.objectstorage.StorageErrorCode#RETRYABLE}. Opening
+   * a connection, or waiting for a pooled one, takes at most {@code retry.connectTimeout()}; an
+   * answer is waited for however long it takes (no socket timeout).
+   */
+  public S3StorageClient(NamedStorageClientConfig config, DependencyRetry retry) {
     this.config = config;
-    this.s3 = buildS3Client(config);
+    this.s3 = buildS3Client(config, retry);
     this.presigner = buildPresigner(config);
   }
 
@@ -391,6 +441,127 @@ public final class S3StorageClient implements StorageClient {
     }
   }
 
+  /** S3's part count for one multipart upload. */
+  static final int MAXIMUM_PARTS = 10_000;
+
+  /** S3's largest part. */
+  static final long LARGEST_PART_BYTES = 5L * 1024 * 1024 * 1024;
+
+  @Override
+  public StagedObject stage(StageRequest request, InputStream content) throws IOException {
+    var parts = new StagingParts(PROVIDER, content, LARGEST_PART_BYTES, MAXIMUM_PARTS);
+    StagingParts.Part first = parts.next();
+    if (first.last()) {
+      PutObjectResult put =
+          putObject(
+              PutObjectRequest.fromBytes(
+                  request.bucketName(),
+                  request.key(),
+                  first.bytes(),
+                  request.contentType(),
+                  request.userMetadata()));
+      return staged(request, parts, put.versionId(), put.etag());
+    }
+    String uploadId;
+    try {
+      uploadId =
+          s3.createMultipartUpload(
+                  CreateMultipartUploadRequest.builder()
+                      .bucket(request.bucketName())
+                      .key(request.key())
+                      .contentType(request.contentType())
+                      .metadata(request.userMetadata())
+                      // The same full-object CRC32C a single PUT records, so readers pin and
+                      // verify a streamed object as they do any other.
+                      .checksumAlgorithm(ChecksumAlgorithm.CRC32_C)
+                      .checksumType(ChecksumType.FULL_OBJECT)
+                      .build())
+              .uploadId();
+    } catch (Exception e) {
+      throw mapException(
+          "Failed to start the upload of " + request.bucketName() + "/" + request.key(), e);
+    }
+    try {
+      var crc32c = new CRC32C();
+      List<CompletedPart> completed = new ArrayList<>();
+      for (StagingParts.Part part = first; part != null; part = parts.next()) {
+        part.feed(crc32c);
+        StagingParts.Part sent = part;
+        UploadPartResponse uploaded =
+            s3.uploadPart(
+                UploadPartRequest.builder()
+                    .bucket(request.bucketName())
+                    .key(request.key())
+                    .uploadId(uploadId)
+                    .partNumber(part.number())
+                    .contentLength(part.length())
+                    .checksumAlgorithm(ChecksumAlgorithm.CRC32_C)
+                    .build(),
+                RequestBody.fromContentProvider(
+                    sent::stream, sent.length(), "application/octet-stream"));
+        completed.add(
+            CompletedPart.builder()
+                .partNumber(part.number())
+                .eTag(uploaded.eTag())
+                .checksumCRC32C(uploaded.checksumCRC32C())
+                .build());
+      }
+      CompleteMultipartUploadResponse done =
+          s3.completeMultipartUpload(
+              CompleteMultipartUploadRequest.builder()
+                  .bucket(request.bucketName())
+                  .key(request.key())
+                  .uploadId(uploadId)
+                  .multipartUpload(CompletedMultipartUpload.builder().parts(completed).build())
+                  .checksumType(ChecksumType.FULL_OBJECT)
+                  .checksumCRC32C(
+                      Base64.getEncoder()
+                          .encodeToString(
+                              ByteBuffer.allocate(4).putInt((int) crc32c.getValue()).array()))
+                  .build());
+      return staged(request, parts, done.versionId(), done.eTag());
+    } catch (IOException | RuntimeException e) {
+      abort(request, uploadId, e);
+      if (e instanceof IOException io) throw io;
+      if (e instanceof StorageException storage) throw storage;
+      throw mapException("Failed to upload " + request.bucketName() + "/" + request.key(), e);
+    }
+  }
+
+  /** Nothing of a failed upload stays: its uploaded parts go with it. */
+  private void abort(StageRequest request, String uploadId, Exception failure) {
+    try {
+      s3.abortMultipartUpload(
+          AbortMultipartUploadRequest.builder()
+              .bucket(request.bucketName())
+              .key(request.key())
+              .uploadId(uploadId)
+              .build());
+    } catch (Exception abortFailure) {
+      failure.addSuppressed(abortFailure);
+      LOG.warn(
+          "Could not abort the failed upload {} of {}/{}: its uploaded parts stay (no object is"
+              + " created) until the upload is aborted",
+          uploadId,
+          request.bucketName(),
+          request.key(),
+          abortFailure);
+    }
+  }
+
+  private StagedObject staged(
+      StageRequest request, StagingParts parts, String versionId, String etag) {
+    return new StagedObject(
+        URI.create(
+            StorageClient.buildPlatformUri(config.backend(), request.bucketName(), request.key())),
+        request.bucketName(),
+        request.key(),
+        versionId == null || versionId.isBlank() ? null : versionId,
+        etag,
+        parts.size(),
+        parts.sha256());
+  }
+
   @Override
   public void deleteObject(DeleteObjectRequest request) {
     try {
@@ -419,6 +590,7 @@ public final class S3StorageClient implements StorageClient {
           software.amazon.awssdk.services.s3.model.GetObjectRequest.builder()
               .bucket(request.bucketName())
               .key(request.key())
+              .versionId(request.versionId())
               .build();
 
       GetObjectPresignRequest pr =
@@ -515,8 +687,11 @@ public final class S3StorageClient implements StorageClient {
     }
   }
 
-  private S3Client buildS3Client(NamedStorageClientConfig cfg) {
+  private S3Client buildS3Client(NamedStorageClientConfig cfg, DependencyRetry retry) {
     S3ClientBuilder b = S3Client.builder();
+    b.overrideConfiguration(
+        ClientOverrideConfiguration.builder().retryStrategy(retryStrategy(retry)).build());
+    b.httpClientBuilder(httpClient(retry));
 
     if (cfg.accessKey().isPresent() && cfg.secretKey().isPresent()) {
       AwsBasicCredentials creds =
@@ -535,6 +710,41 @@ public final class S3StorageClient implements StorageClient {
             .build());
 
     return b.build();
+  }
+
+  /**
+   * The SDK's standard retry conditions with the platform setting's attempts and waits. The
+   * standard strategy's retry quota (a token bucket that stops retrying after many failures) is
+   * off: it would end a call's attempts before the setting does, and keep a recovered service
+   * unretried.
+   */
+  static StandardRetryStrategy retryStrategy(DependencyRetry retry) {
+    BackoffStrategy waits = new PlatformBackoff(retry.backoff());
+    return AwsRetryStrategy.standardRetryStrategy().toBuilder()
+        .maxAttempts(retry.attempts())
+        .backoffStrategy(waits)
+        .throttlingBackoffStrategy(waits)
+        .circuitBreakerEnabled(false)
+        .build();
+  }
+
+  /**
+   * Only opening a connection (and waiting for a pooled one) is bounded, by the platform's connect
+   * timeout; no socket timeout (0: none) cuts off an answer still arriving.
+   */
+  static Apache5HttpClient.Builder httpClient(DependencyRetry retry) {
+    return Apache5HttpClient.builder()
+        .connectionTimeout(retry.connectTimeout())
+        .connectionAcquisitionTimeout(retry.connectTimeout())
+        .socketTimeout(Duration.ZERO);
+  }
+
+  /** The SDK's wait before attempt {@code attempt + 1}: the platform back-off after that many. */
+  private record PlatformBackoff(Backoff backoff) implements BackoffStrategy {
+    @Override
+    public Duration computeDelay(int attempt) {
+      return backoff.jittered(Math.max(1, attempt), ThreadLocalRandom.current().nextDouble());
+    }
   }
 
   private static Map<String, String> requiredHeaders(Map<String, List<String>> signedHeaders) {
@@ -597,6 +807,9 @@ public final class S3StorageClient implements StorageClient {
       if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
         return StorageException.retryable(PROVIDER, msg, s3e);
       }
+    }
+    if (e instanceof SdkClientException && StorageTransportFailures.temporary(e)) {
+      return StorageException.retryable(PROVIDER, msg, e);
     }
     return StorageException.internal(PROVIDER, msg, e);
   }
