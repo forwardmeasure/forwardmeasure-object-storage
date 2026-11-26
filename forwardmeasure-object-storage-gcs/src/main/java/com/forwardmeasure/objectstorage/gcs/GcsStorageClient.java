@@ -388,6 +388,36 @@ public final class GcsStorageClient implements StorageClient {
     }
   }
 
+  /**
+   * Always empty, and that is complete, not a gap: {@link #stage} writes a multi-part payload
+   * through a resumable upload session ({@code blobWriteSession}), and a single-part one with one
+   * create. A resumable session that is never finalised creates no object; GCS offers no listing of
+   * sessions, and discards a session and its data one week after it began. This client never starts
+   * an XML multipart upload, the only GCS upload whose parts are kept and listable until aborted.
+   * So nothing an interrupted upload leaves behind here can be listed or aborted.
+   */
+  @Override
+  public ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request) {
+    java.util.Objects.requireNonNull(request, "request");
+    return new ListIncompleteUploadsResponse(List.of(), null, false);
+  }
+
+  /**
+   * Refused: this provider never lists an incomplete upload ({@link #listIncompleteUploads}), so
+   * there is none to abort.
+   */
+  @Override
+  public void abortIncompleteUpload(IncompleteUpload upload) {
+    throw StorageException.invalidRequest(
+        PROVIDER_ID,
+        "GCS lists no incomplete uploads; "
+            + upload.bucketName()
+            + "/"
+            + upload.key()
+            + " cannot be one",
+        null);
+  }
+
   @Override
   public StagedObject stage(StageRequest request, InputStream content) throws IOException {
     // GCS has no part count: every part is the initial length, and the resumable upload sends it
