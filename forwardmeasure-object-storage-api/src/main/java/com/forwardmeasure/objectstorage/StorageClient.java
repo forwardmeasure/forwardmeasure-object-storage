@@ -62,10 +62,7 @@ public interface StorageClient extends AutoCloseable {
    * Delete markers are omitted. The continuation token is opaque and provider-specific; delimiter
    * grouping is not supported. Implementations must not substitute a current-only listing.
    */
-  default ListObjectsResponse listObjectVersions(ListObjectsRequest request)
-      throws StorageException {
-    throw new UnsupportedOperationException("This storage provider cannot list object versions");
-  }
+  ListObjectsResponse listObjectVersions(ListObjectsRequest request) throws StorageException;
 
   ObjectInfo headObject(HeadObjectRequest request) throws StorageException;
 
@@ -110,10 +107,7 @@ public interface StorageClient extends AutoCloseable {
    *
    * @throws StorageException when storage fails, by its {@link StorageErrorCode}
    */
-  default ListIncompleteUploadsResponse listIncompleteUploads(
-      ListIncompleteUploadsRequest request) {
-    throw new UnsupportedOperationException("This storage provider cannot list incomplete uploads");
-  }
+  ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request);
 
   /**
    * Aborts one upload {@link #listIncompleteUploads} listed, discarding the data it holds; it never
@@ -122,10 +116,7 @@ public interface StorageClient extends AutoCloseable {
    *
    * @throws StorageException when storage fails, by its {@link StorageErrorCode}
    */
-  default void abortIncompleteUpload(IncompleteUpload upload) {
-    throw new UnsupportedOperationException(
-        "This storage provider cannot abort incomplete uploads");
-  }
+  void abortIncompleteUpload(IncompleteUpload upload);
 
   /**
    * Reads the exact version {@code staged} names, checking its size and SHA-256 as it is read
