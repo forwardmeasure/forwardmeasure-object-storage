@@ -528,6 +528,110 @@ public final class S3StorageClient implements StorageClient {
     }
   }
 
+  /**
+   * The bucket's incomplete multipart uploads under the prefix ({@code ListMultipartUploads}), one
+   * page at a time. The continuation carries S3's key and upload-ID markers.
+   */
+  @Override
+  public ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request) {
+    try {
+      var b =
+          software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest.builder()
+              .bucket(request.bucketName());
+      if (request.prefix() != null && !request.prefix().isBlank()) b.prefix(request.prefix());
+      if (request.maxUploads() > 0) b.maxUploads(request.maxUploads());
+      String token = request.continuationToken();
+      if (token != null && !token.isBlank()) {
+        int dot = token.indexOf('.');
+        if (dot < 0) {
+          throw StorageException.invalidRequest(
+              PROVIDER, "Not an incomplete-upload continuation: " + token, null);
+        }
+        b.keyMarker(unmark(token.substring(0, dot)));
+        String uploadMarker = unmark(token.substring(dot + 1));
+        if (!uploadMarker.isEmpty()) b.uploadIdMarker(uploadMarker);
+      }
+      var resp = s3.listMultipartUploads(b.build());
+      List<IncompleteUpload> uploads = new ArrayList<>(resp.uploads().size());
+      for (var upload : resp.uploads()) {
+        uploads.add(
+            new IncompleteUpload(
+                request.bucketName(), upload.key(), upload.uploadId(), upload.initiated()));
+      }
+      boolean truncated = Boolean.TRUE.equals(resp.isTruncated());
+      String next =
+          truncated ? mark(resp.nextKeyMarker()) + "." + mark(resp.nextUploadIdMarker()) : null;
+      return new ListIncompleteUploadsResponse(uploads, next, truncated);
+    } catch (StorageException e) {
+      throw e;
+    } catch (Exception e) {
+      throw mapException("Failed to list incomplete uploads: " + request.bucketName(), e);
+    }
+  }
+
+  /** Aborts one incomplete multipart upload; one already ended is logged and left. */
+  @Override
+  public void abortIncompleteUpload(IncompleteUpload upload) {
+    try {
+      s3.abortMultipartUpload(
+          AbortMultipartUploadRequest.builder()
+              .bucket(upload.bucketName())
+              .key(upload.key())
+              .uploadId(upload.uploadId())
+              .build());
+      LOG.info(
+          "Aborted the incomplete upload {} of {}/{}: its parts are discarded",
+          upload.uploadId(),
+          upload.bucketName(),
+          upload.key());
+    } catch (S3Exception e) {
+      if (e.statusCode() == 404) {
+        // NoSuchUpload: it was completed, aborted or expired since it was listed.
+        LOG.info(
+            "The incomplete upload {} of {}/{} has already ended",
+            upload.uploadId(),
+            upload.bucketName(),
+            upload.key(),
+            e);
+        return;
+      }
+      throw mapException(
+          "Failed to abort upload "
+              + upload.uploadId()
+              + " of "
+              + upload.bucketName()
+              + "/"
+              + upload.key(),
+          e);
+    } catch (Exception e) {
+      throw mapException(
+          "Failed to abort upload "
+              + upload.uploadId()
+              + " of "
+              + upload.bucketName()
+              + "/"
+              + upload.key(),
+          e);
+    }
+  }
+
+  private static String mark(String marker) {
+    return Base64.getUrlEncoder()
+        .withoutPadding()
+        .encodeToString(
+            (marker == null ? "" : marker).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private static String unmark(String encoded) {
+    try {
+      return new String(
+          Base64.getUrlDecoder().decode(encoded), java.nio.charset.StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException malformed) {
+      throw StorageException.invalidRequest(
+          PROVIDER, "Not an incomplete-upload continuation: " + encoded, malformed);
+    }
+  }
+
   /** Nothing of a failed upload stays: its uploaded parts go with it. */
   private void abort(StageRequest request, String uploadId, Exception failure) {
     try {
@@ -804,7 +908,15 @@ public final class S3StorageClient implements StorageClient {
       if (code == 409) {
         return StorageException.conflict(PROVIDER, msg, s3e);
       }
-      if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+      // A timeout (408), a throttle (429) or a server failure is temporary, and so is anything
+      // the SDK itself marks retryable.
+      if (code == 408
+          || code == 429
+          || code == 500
+          || code == 502
+          || code == 503
+          || code == 504
+          || s3e.retryable()) {
         return StorageException.retryable(PROVIDER, msg, s3e);
       }
     }

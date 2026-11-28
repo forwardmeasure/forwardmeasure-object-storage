@@ -174,10 +174,23 @@ public final class GcsStorageClient implements StorageClient {
     }
   }
 
+  /**
+   * Whether the bucket exists, asked as a listing of at most one object: that needs only {@code
+   * storage.objects.list}, which every role that reads or writes the bucket's objects grants
+   * ({@code roles/storage.objectUser}, {@code objectViewer}, {@code objectAdmin}). A get of the
+   * bucket's metadata would need {@code storage.buckets.get}, which those roles do not grant, so a
+   * workload that may use the bucket could not ask whether it exists. A bucket that does not exist
+   * answers 404.
+   */
   @Override
   public boolean bucketExists(String bucketName) {
     try {
-      return storage.get(bucketName) != null;
+      storage.list(
+          bucketName, BlobListOption.pageSize(1), BlobListOption.fields(Storage.BlobField.NAME));
+      return true;
+    } catch (com.google.cloud.storage.StorageException e) {
+      if (e.getCode() == 404) return false;
+      throw mapException("Failed to check bucket existence: " + bucketName, e);
     } catch (Exception e) {
       throw mapException("Failed to check bucket existence: " + bucketName, e);
     }
@@ -386,6 +399,36 @@ public final class GcsStorageClient implements StorageClient {
     } catch (Exception e) {
       throw mapException("Failed to put object: " + request.bucketName() + "/" + request.key(), e);
     }
+  }
+
+  /**
+   * Always empty, and that is complete, not a gap: {@link #stage} writes a multi-part payload
+   * through a resumable upload session ({@code blobWriteSession}), and a single-part one with one
+   * create. A resumable session that is never finalised creates no object; GCS offers no listing of
+   * sessions, and discards a session and its data one week after it began. This client never starts
+   * an XML multipart upload, the only GCS upload whose parts are kept and listable until aborted.
+   * So nothing an interrupted upload leaves behind here can be listed or aborted.
+   */
+  @Override
+  public ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request) {
+    java.util.Objects.requireNonNull(request, "request");
+    return new ListIncompleteUploadsResponse(List.of(), null, false);
+  }
+
+  /**
+   * Refused: this provider never lists an incomplete upload ({@link #listIncompleteUploads}), so
+   * there is none to abort.
+   */
+  @Override
+  public void abortIncompleteUpload(IncompleteUpload upload) {
+    throw StorageException.invalidRequest(
+        PROVIDER_ID,
+        "GCS lists no incomplete uploads; "
+            + upload.bucketName()
+            + "/"
+            + upload.key()
+            + " cannot be one",
+        null);
   }
 
   @Override
@@ -632,7 +675,15 @@ public final class GcsStorageClient implements StorageClient {
       if (code == 409) {
         return StorageException.conflict(PROVIDER_ID, message, g);
       }
-      if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+      // A timeout (408), a throttle (429) or a server failure is temporary, and so is anything
+      // the provider itself marks retryable (a token refresh that timed out, say).
+      if (code == 408
+          || code == 429
+          || code == 500
+          || code == 502
+          || code == 503
+          || code == 504
+          || g.isRetryable()) {
         return StorageException.retryable(PROVIDER_ID, message, g);
       }
     }

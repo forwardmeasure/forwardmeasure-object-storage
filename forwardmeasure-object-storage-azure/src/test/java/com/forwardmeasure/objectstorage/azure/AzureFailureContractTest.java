@@ -87,7 +87,7 @@ class AzureFailureContractTest {
                     null))
             .buildClient();
     try (var storage = new AzureStorageClient(sdk, loops)) {
-      for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
+      for (int code : new int[] {400, 403, 404, 408, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
         StorageErrorCode expected =
@@ -95,7 +95,7 @@ class AzureFailureContractTest {
               case 403 -> StorageErrorCode.ACCESS_DENIED;
               case 404 -> StorageErrorCode.NOT_FOUND;
               case 409 -> StorageErrorCode.CONFLICT;
-              case 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
+              case 408, 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
               default -> StorageErrorCode.INTERNAL;
             };
         assertEquals(expected, error.code());

@@ -62,10 +62,7 @@ public interface StorageClient extends AutoCloseable {
    * Delete markers are omitted. The continuation token is opaque and provider-specific; delimiter
    * grouping is not supported. Implementations must not substitute a current-only listing.
    */
-  default ListObjectsResponse listObjectVersions(ListObjectsRequest request)
-      throws StorageException {
-    throw new UnsupportedOperationException("This storage provider cannot list object versions");
-  }
+  ListObjectsResponse listObjectVersions(ListObjectsRequest request) throws StorageException;
 
   ObjectInfo headObject(HeadObjectRequest request) throws StorageException;
 
@@ -89,6 +86,37 @@ public interface StorageClient extends AutoCloseable {
    * @throws StorageException when storage fails, by its {@link StorageErrorCode}
    */
   StagedObject stage(StageRequest request, InputStream content) throws IOException;
+
+  /**
+   * Lists, one bounded page at a time, the uploads begun under {@code request.prefix()} that were
+   * never completed or aborted: data the provider keeps for an upload that created no object (a
+   * process that crashed in the middle of {@link #stage}, say). Ordered by key, then by upload.
+   *
+   * <ul>
+   *   <li>S3 and S3-compatible: the bucket's incomplete multipart uploads ({@code
+   *       ListMultipartUploads}); their parts are stored and billed until aborted.
+   *   <li>Azure Blob: the blobs that hold uncommitted blocks and no committed content; Azure
+   *       discards uncommitted blocks after seven days, and an abort discards them at once.
+   *   <li>GCS: always empty. {@link #stage} writes through a resumable upload session, which is
+   *       never listed by the provider, creates no object until it is finalised, and expires with
+   *       its data one week after it began; this client never starts an XML multipart upload, the
+   *       only GCS upload that keeps listable parts.
+   * </ul>
+   *
+   * <p>The continuation token is opaque and provider-specific.
+   *
+   * @throws StorageException when storage fails, by its {@link StorageErrorCode}
+   */
+  ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request);
+
+  /**
+   * Aborts one upload {@link #listIncompleteUploads} listed, discarding the data it holds; it never
+   * removes a completed object. Aborting an upload that has already ended (completed, aborted or
+   * expired) does nothing.
+   *
+   * @throws StorageException when storage fails, by its {@link StorageErrorCode}
+   */
+  void abortIncompleteUpload(IncompleteUpload upload);
 
   /**
    * Reads the exact version {@code staged} names, checking its size and SHA-256 as it is read
@@ -325,6 +353,54 @@ public interface StorageClient extends AutoCloseable {
   }
 
   record PutObjectResult(String bucketName, String key, String etag, String versionId) {}
+
+  /**
+   * Asks for one page of incomplete uploads under {@code prefix}.
+   *
+   * @param maxUploads at most this many per page; zero for the provider's default page
+   * @param continuationToken where the page begins; null for the first
+   */
+  record ListIncompleteUploadsRequest(
+      String bucketName, String prefix, int maxUploads, String continuationToken) {
+    public ListIncompleteUploadsRequest {
+      if (bucketName == null || bucketName.isBlank()) {
+        throw new IllegalArgumentException("bucketName is required");
+      }
+      if (maxUploads < 0) {
+        throw new IllegalArgumentException("maxUploads must be >= 0");
+      }
+    }
+  }
+
+  /**
+   * One upload begun and never completed or aborted.
+   *
+   * @param uploadId the provider's identity of the upload: the S3 upload ID; on Azure, which has
+   *     none, the blob's name
+   * @param initiated when it began; null when the provider does not say
+   */
+  record IncompleteUpload(
+      String bucketName, String key, String uploadId, java.time.Instant initiated) {
+    public IncompleteUpload {
+      if (bucketName == null || bucketName.isBlank()) {
+        throw new IllegalArgumentException("bucketName is required");
+      }
+      if (key == null || key.isBlank()) {
+        throw new IllegalArgumentException("key is required");
+      }
+      if (uploadId == null || uploadId.isBlank()) {
+        throw new IllegalArgumentException("uploadId is required");
+      }
+    }
+  }
+
+  /** One page of incomplete uploads; {@code nextContinuationToken} is null after the last. */
+  record ListIncompleteUploadsResponse(
+      List<IncompleteUpload> uploads, String nextContinuationToken, boolean isTruncated) {
+    public ListIncompleteUploadsResponse {
+      uploads = uploads == null ? List.of() : List.copyOf(uploads);
+    }
+  }
 
   /** Where {@link #stage} writes, and what is written with the object. */
   record StageRequest(

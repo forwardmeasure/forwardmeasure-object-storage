@@ -456,6 +456,136 @@ public final class AzureStorageClient implements StorageClient {
   /** Azure's largest block (4,000 MiB). */
   static final long LARGEST_BLOCK_BYTES = 4_000L * 1024 * 1024;
 
+  private static final org.slf4j.Logger UPLOADS_LOG =
+      org.slf4j.LoggerFactory.getLogger(AzureStorageClient.class);
+
+  /**
+   * The blobs under the prefix that hold uncommitted blocks and no committed content: a {@link
+   * #stage} that staged blocks and never committed its block list. They are listed with Azure's
+   * uncommitted-blob listing; a listed blob whose properties are found holds committed content and
+   * is no incomplete upload. The upload ID is the blob's name: Azure has no other.
+   */
+  @Override
+  public ListIncompleteUploadsResponse listIncompleteUploads(ListIncompleteUploadsRequest request) {
+    try {
+      BlobContainerClient container = container(request.bucketName());
+      if (!container.exists()) {
+        throw StorageException.notFound(
+            PROVIDER_ID, "Bucket not found: " + request.bucketName(), null);
+      }
+      ListBlobsOptions options =
+          new ListBlobsOptions()
+              .setDetails(
+                  new com.azure.storage.blob.models.BlobListDetails()
+                      .setRetrieveUncommittedBlobs(true));
+      if (request.prefix() != null && !request.prefix().isBlank()) {
+        options.setPrefix(request.prefix());
+      }
+      if (request.maxUploads() > 0) options.setMaxResultsPerPage(request.maxUploads());
+      var listing = container.listBlobs(options, null);
+      String token = request.continuationToken();
+      var pages =
+          (token == null || token.isBlank()
+                  ? listing.iterableByPage()
+                  : listing.iterableByPage(token))
+              .iterator();
+      if (!pages.hasNext()) return new ListIncompleteUploadsResponse(List.of(), null, false);
+      var page = pages.next();
+      List<IncompleteUpload> uploads = new ArrayList<>();
+      for (BlobItem blob : page.getValue()) {
+        if (Boolean.TRUE.equals(blob.isPrefix())) continue;
+        try {
+          container.getBlobClient(blob.getName()).getProperties();
+          // Committed content: an object, not an incomplete upload.
+        } catch (BlobStorageException uncommitted) {
+          if (uncommitted.getStatusCode() != 404) throw uncommitted;
+          uploads.add(
+              new IncompleteUpload(
+                  request.bucketName(),
+                  blob.getName(),
+                  blob.getName(),
+                  blob.getProperties() == null || blob.getProperties().getCreationTime() == null
+                      ? null
+                      : blob.getProperties().getCreationTime().toInstant()));
+        }
+      }
+      String next = page.getContinuationToken();
+      boolean truncated = next != null && !next.isBlank();
+      return new ListIncompleteUploadsResponse(uploads, truncated ? next : null, truncated);
+    } catch (StorageException e) {
+      throw e;
+    } catch (BlobStorageException e) {
+      throw mapException("Failed to list incomplete uploads: " + request.bucketName(), e);
+    } catch (RuntimeException e) {
+      if (StorageTransportFailures.temporary(e))
+        throw StorageException.retryable(
+            PROVIDER_ID, "Failed to list incomplete uploads: " + request.bucketName(), e);
+      throw StorageException.internal(
+          PROVIDER_ID, "Failed to list incomplete uploads: " + request.bucketName(), e);
+    }
+  }
+
+  /**
+   * Discards a blob's uncommitted blocks at once: an empty block list is committed only while the
+   * blob holds no committed content ({@code If-None-Match: *}), which Azure answers by discarding
+   * every uncommitted block, and the empty blob that commit created is then deleted under its own
+   * ETag. A blob committed meanwhile is never touched: its commit already discarded the blocks.
+   */
+  @Override
+  public void abortIncompleteUpload(IncompleteUpload upload) {
+    String described = upload.bucketName() + "/" + upload.key();
+    try {
+      var blob = container(upload.bucketName()).getBlobClient(upload.key()).getBlockBlobClient();
+      String etag;
+      try {
+        etag =
+            blob.commitBlockListWithResponse(
+                    new com.azure.storage.blob.options.BlockBlobCommitBlockListOptions(List.of())
+                        .setRequestConditions(new BlobRequestConditions().setIfNoneMatch("*")),
+                    null,
+                    com.azure.core.util.Context.NONE)
+                .getValue()
+                .getETag();
+      } catch (BlobStorageException committed) {
+        if (committed.getStatusCode() == 409 || committed.getStatusCode() == 412) {
+          UPLOADS_LOG.info(
+              "{} was committed since it was listed; its commit discarded its uncommitted blocks",
+              described,
+              committed);
+          return;
+        }
+        throw committed;
+      }
+      try {
+        blob.deleteWithResponse(
+            null,
+            new BlobRequestConditions().setIfMatch(etag),
+            null,
+            com.azure.core.util.Context.NONE);
+      } catch (BlobStorageException replaced) {
+        if (replaced.getStatusCode() != 404 && replaced.getStatusCode() != 412) throw replaced;
+        UPLOADS_LOG.info(
+            "The empty blob the abort of {} committed was replaced or removed meanwhile; it is"
+                + " left",
+            described,
+            replaced);
+        return;
+      }
+      UPLOADS_LOG.info(
+          "Aborted the incomplete upload {}: its uncommitted blocks are discarded", described);
+    } catch (StorageException e) {
+      throw e;
+    } catch (BlobStorageException e) {
+      throw mapException("Failed to abort the incomplete upload " + described, e);
+    } catch (RuntimeException e) {
+      if (StorageTransportFailures.temporary(e))
+        throw StorageException.retryable(
+            PROVIDER_ID, "Failed to abort the incomplete upload " + described, e);
+      throw StorageException.internal(
+          PROVIDER_ID, "Failed to abort the incomplete upload " + described, e);
+    }
+  }
+
   @Override
   public StagedObject stage(StageRequest request, InputStream content) throws IOException {
     var parts = new StagingParts(PROVIDER_ID, content, LARGEST_BLOCK_BYTES, MAXIMUM_BLOCKS);
@@ -768,7 +898,8 @@ public final class AzureStorageClient implements StorageClient {
     if (code == 409) {
       return StorageException.conflict(PROVIDER_ID, message, e);
     }
-    if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+    // A timeout (408), a throttle (429) or a server failure is temporary.
+    if (code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
       return StorageException.retryable(PROVIDER_ID, message, e);
     }
     return StorageException.internal(PROVIDER_ID, message, e);
