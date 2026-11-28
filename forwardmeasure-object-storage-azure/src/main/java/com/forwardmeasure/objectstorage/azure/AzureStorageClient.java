@@ -898,7 +898,8 @@ public final class AzureStorageClient implements StorageClient {
     if (code == 409) {
       return StorageException.conflict(PROVIDER_ID, message, e);
     }
-    if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+    // A timeout (408), a throttle (429) or a server failure is temporary.
+    if (code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
       return StorageException.retryable(PROVIDER_ID, message, e);
     }
     return StorageException.internal(PROVIDER_ID, message, e);

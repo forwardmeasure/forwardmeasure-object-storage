@@ -65,7 +65,7 @@ class S3FailureContractTest {
         new S3StorageClient(
             config("http://127.0.0.1:" + server.getAddress().getPort()),
             S3StagingContractTest.ONE_ATTEMPT)) {
-      for (int code : new int[] {400, 403, 404, 409, 429, 500, 502, 503, 504}) {
+      for (int code : new int[] {400, 403, 404, 408, 409, 429, 500, 502, 503, 504}) {
         status.set(code);
         var error = assertThrows(StorageException.class, storage::listBuckets);
         StorageErrorCode expected =
@@ -73,7 +73,7 @@ class S3FailureContractTest {
               case 403 -> StorageErrorCode.ACCESS_DENIED;
               case 404 -> StorageErrorCode.NOT_FOUND;
               case 409 -> StorageErrorCode.CONFLICT;
-              case 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
+              case 408, 429, 500, 502, 503, 504 -> StorageErrorCode.RETRYABLE;
               default -> StorageErrorCode.INTERNAL;
             };
         assertEquals(expected, error.code());

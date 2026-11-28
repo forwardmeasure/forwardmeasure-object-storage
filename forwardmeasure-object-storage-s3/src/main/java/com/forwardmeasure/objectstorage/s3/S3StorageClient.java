@@ -908,7 +908,15 @@ public final class S3StorageClient implements StorageClient {
       if (code == 409) {
         return StorageException.conflict(PROVIDER, msg, s3e);
       }
-      if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+      // A timeout (408), a throttle (429) or a server failure is temporary, and so is anything
+      // the SDK itself marks retryable.
+      if (code == 408
+          || code == 429
+          || code == 500
+          || code == 502
+          || code == 503
+          || code == 504
+          || s3e.retryable()) {
         return StorageException.retryable(PROVIDER, msg, s3e);
       }
     }
