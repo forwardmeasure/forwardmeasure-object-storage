@@ -174,10 +174,23 @@ public final class GcsStorageClient implements StorageClient {
     }
   }
 
+  /**
+   * Whether the bucket exists, asked as a listing of at most one object: that needs only {@code
+   * storage.objects.list}, which every role that reads or writes the bucket's objects grants
+   * ({@code roles/storage.objectUser}, {@code objectViewer}, {@code objectAdmin}). A get of the
+   * bucket's metadata would need {@code storage.buckets.get}, which those roles do not grant, so a
+   * workload that may use the bucket could not ask whether it exists. A bucket that does not exist
+   * answers 404.
+   */
   @Override
   public boolean bucketExists(String bucketName) {
     try {
-      return storage.get(bucketName) != null;
+      storage.list(
+          bucketName, BlobListOption.pageSize(1), BlobListOption.fields(Storage.BlobField.NAME));
+      return true;
+    } catch (com.google.cloud.storage.StorageException e) {
+      if (e.getCode() == 404) return false;
+      throw mapException("Failed to check bucket existence: " + bucketName, e);
     } catch (Exception e) {
       throw mapException("Failed to check bucket existence: " + bucketName, e);
     }

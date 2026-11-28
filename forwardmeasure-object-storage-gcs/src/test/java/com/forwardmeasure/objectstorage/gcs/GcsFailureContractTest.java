@@ -251,4 +251,48 @@ class GcsFailureContractTest {
                   default -> Optional.empty();
                 });
   }
+
+  @Test
+  @org.junit.jupiter.api.DisplayName(
+      "bucketExists asks for an object listing, which object-level roles allow, never the bucket's"
+          + " metadata, which they do not")
+  void bucketExistsListsObjectsRatherThanReadingTheBucket() throws Exception {
+    var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
+    var status = new java.util.concurrent.atomic.AtomicInteger(200);
+    var server =
+        com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          exchange.getRequestBody().readAllBytes();
+          paths.add(exchange.getRequestURI().getPath());
+          byte[] body =
+              (status.get() == 200
+                      ? "{\"kind\":\"storage#objects\"}"
+                      : "{\"error\":{\"code\":" + status.get() + ",\"message\":\"m\"}}")
+                  .getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().set("Content-Type", "application/json");
+          exchange.sendResponseHeaders(status.get(), body.length);
+          exchange.getResponseBody().write(body);
+          exchange.close();
+        });
+    server.start();
+    try (var storage = client(server)) {
+      assertTrue(storage.bucketExists("tenant-overflow"));
+      status.set(404);
+      assertFalse(storage.bucketExists("tenant-overflow"));
+      status.set(403);
+      assertEquals(
+          StorageErrorCode.ACCESS_DENIED,
+          assertThrows(StorageException.class, () -> storage.bucketExists("tenant-overflow"))
+              .code());
+    } finally {
+      server.stop(0);
+    }
+    assertFalse(paths.isEmpty());
+    for (String path : paths) {
+      assertTrue(
+          path.endsWith("/b/tenant-overflow/o"), "an object listing, not a bucket read: " + path);
+    }
+  }
 }
