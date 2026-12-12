@@ -51,6 +51,7 @@
     <module>forwardmeasure-object-storage-s3</module>
     <module>forwardmeasure-object-storage-gcs</module>
     <module>forwardmeasure-object-storage-azure</module>
+    <module>forwardmeasure-object-storage-architecture-tests</module>
   </modules>
 
   <dependencyManagement>
