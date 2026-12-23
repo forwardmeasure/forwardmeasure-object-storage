@@ -4,10 +4,10 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
   <parent>
-    <groupId>com.forwardmeasure.platform</groupId>
-    <artifactId>forwardmeasure-platform</artifactId>
+    <groupId>com.forwardmeasure.build</groupId>
+    <artifactId>forwardmeasure-java-parent</artifactId>
     <version>1.1.0</version>
-    <relativePath>../forwardmeasure-platform/pom.xml</relativePath>
+    <relativePath/>
   </parent>
 
   <groupId>com.forwardmeasure.objectstorage</groupId>
@@ -56,12 +56,26 @@
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>com.forwardmeasure.core</groupId>
+        <artifactId>forwardmeasure-java-core-bom</artifactId>
+        <version>1.1.0</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.forwardmeasure.testcontainers</groupId>
+        <artifactId>forwardmeasure-testcontainers-bom</artifactId>
+        <version>1.1.0</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
             <!-- No framework module in this repo: every module is framework-neutral and takes its
                  third-party versions from the platform libraries BOM. -->
             <dependency>
-                <groupId>com.forwardmeasure.platform</groupId>
-                <artifactId>forwardmeasure-platform-libraries-bom</artifactId>
-                <version>${forwardmeasure.platform.version}</version>
+                <groupId>com.forwardmeasure.build</groupId>
+                <artifactId>forwardmeasure-java-libraries-bom</artifactId>
+                <version>1.1.0</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
