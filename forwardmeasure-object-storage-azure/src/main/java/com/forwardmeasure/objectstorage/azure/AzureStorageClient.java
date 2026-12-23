@@ -36,6 +36,7 @@ import com.azure.storage.blob.sas.BlobServiceSasSignatureValues;
 import com.azure.storage.common.StorageSharedKeyCredential;
 import com.azure.storage.common.policy.RequestRetryOptions;
 import com.azure.storage.common.policy.RetryPolicyType;
+import com.forwardmeasure.core.retry.DependencyRetry;
 import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
@@ -47,7 +48,6 @@ import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
-import com.forwardmeasure.platform.retry.DependencyRetry;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import java.io.ByteArrayInputStream;
@@ -74,8 +74,8 @@ public final class AzureStorageClient implements StorageClient {
    * platform's dependency-retry setting this process's environment gives ({@link
    * DependencyRetry#configured()}).
    *
-   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
-   *     of the setting cannot be used
+   * @throws com.forwardmeasure.core.retry.RetrySettingRefused naming the variable, when a value of
+   *     the setting cannot be used
    */
   public AzureStorageClient(NamedStorageClientConfig config) {
     this(config, DependencyRetry.configured());

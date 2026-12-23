@@ -16,7 +16,7 @@
  */
 package com.forwardmeasure.objectstorage.architecture;
 
-import com.forwardmeasure.platform.typeddata.JsonNamingRules;
+import com.forwardmeasure.core.typeddata.JsonNamingRules;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 

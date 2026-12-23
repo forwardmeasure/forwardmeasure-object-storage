@@ -16,6 +16,7 @@
  */
 package com.forwardmeasure.objectstorage.gcs;
 
+import com.forwardmeasure.core.retry.DependencyRetry;
 import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
@@ -27,7 +28,6 @@ import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
-import com.forwardmeasure.platform.retry.DependencyRetry;
 import com.google.api.gax.paging.Page;
 import com.google.api.gax.retrying.RetrySettings;
 import com.google.auth.Credentials;
@@ -74,8 +74,8 @@ public final class GcsStorageClient implements StorageClient {
    * the platform's dependency-retry setting this process's environment gives ({@link
    * DependencyRetry#configured()}).
    *
-   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
-   *     of the setting cannot be used
+   * @throws com.forwardmeasure.core.retry.RetrySettingRefused naming the variable, when a value of
+   *     the setting cannot be used
    */
   public GcsStorageClient(NamedStorageClientConfig config) {
     this(config, DependencyRetry.configured());

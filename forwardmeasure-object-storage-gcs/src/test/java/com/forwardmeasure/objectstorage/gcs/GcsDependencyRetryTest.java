@@ -21,10 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.forwardmeasure.core.retry.DependencyRetry;
 import com.forwardmeasure.objectstorage.StorageErrorCode;
 import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.core.StorageClientSettings;
-import com.forwardmeasure.platform.retry.DependencyRetry;
 import com.google.cloud.http.HttpTransportOptions;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;

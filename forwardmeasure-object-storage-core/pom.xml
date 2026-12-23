@@ -35,8 +35,8 @@
     <!-- The platform's one setting for retrying a dependency that fails (attempts, back-off,
          connect timeout): every provider's SDK client is built with it. -->
     <dependency>
-      <groupId>com.forwardmeasure.platform</groupId>
-      <artifactId>forwardmeasure-platform-dependency-retry</artifactId>
+      <groupId>com.forwardmeasure.core</groupId>
+      <artifactId>forwardmeasure-core-dependency-retry</artifactId>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

@@ -16,7 +16,7 @@
  */
 package com.forwardmeasure.objectstorage.architecture;
 
-import com.forwardmeasure.platform.typeddata.TypedDataRules;
+import com.forwardmeasure.core.typeddata.TypedDataRules;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 

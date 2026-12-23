@@ -16,7 +16,7 @@
  */
 package com.forwardmeasure.objectstorage.core;
 
-import com.forwardmeasure.platform.retry.TemporaryFailures;
+import com.forwardmeasure.core.retry.TemporaryFailures;
 import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
 import java.util.Collections;

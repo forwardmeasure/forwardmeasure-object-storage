@@ -16,6 +16,8 @@
  */
 package com.forwardmeasure.objectstorage.s3;
 
+import com.forwardmeasure.core.retry.Backoff;
+import com.forwardmeasure.core.retry.DependencyRetry;
 import com.forwardmeasure.objectstorage.Bucket;
 import com.forwardmeasure.objectstorage.DefaultObjectMetadata;
 import com.forwardmeasure.objectstorage.ObjectChecksums;
@@ -27,8 +29,6 @@ import com.forwardmeasure.objectstorage.StorageException;
 import com.forwardmeasure.objectstorage.StorageObject;
 import com.forwardmeasure.objectstorage.core.NamedStorageClientConfig;
 import com.forwardmeasure.objectstorage.core.StorageTransportFailures;
-import com.forwardmeasure.platform.retry.Backoff;
-import com.forwardmeasure.platform.retry.DependencyRetry;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -106,8 +106,8 @@ public final class S3StorageClient implements StorageClient {
    * platform's dependency-retry setting this process's environment gives ({@link
    * DependencyRetry#configured()}).
    *
-   * @throws com.forwardmeasure.platform.retry.RetrySettingRefused naming the variable, when a value
-   *     of the setting cannot be used
+   * @throws com.forwardmeasure.core.retry.RetrySettingRefused naming the variable, when a value of
+   *     the setting cannot be used
    */
   public S3StorageClient(NamedStorageClientConfig config) {
     this(config, DependencyRetry.configured());

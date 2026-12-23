@@ -63,9 +63,9 @@ class S3StagingContractTest {
   private HttpServer server;
 
   /** One attempt, set through the platform's dependency-retry variables. */
-  static final com.forwardmeasure.platform.retry.DependencyRetry ONE_ATTEMPT =
-      com.forwardmeasure.platform.retry.DependencyRetry.fromEnvironment(
-          Map.of(com.forwardmeasure.platform.retry.DependencyRetry.ATTEMPTS, "1"));
+  static final com.forwardmeasure.core.retry.DependencyRetry ONE_ATTEMPT =
+      com.forwardmeasure.core.retry.DependencyRetry.fromEnvironment(
+          Map.of(com.forwardmeasure.core.retry.DependencyRetry.ATTEMPTS, "1"));
 
   @BeforeEach
   void start() throws IOException {
