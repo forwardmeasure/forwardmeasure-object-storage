@@ -703,7 +703,7 @@ public final class GcsStorageClient implements StorageClient {
   }
 
   private static String describe(String bucket, String key, String versionId) {
-    return bucket + "/" + key + (versionId == null ? "" : "#" + versionId);
+    return com.forwardmeasure.objectstorage.core.StorageKeys.describe(bucket, key, versionId);
   }
 
   private static ObjectChecksums checksums(Blob blob) {
