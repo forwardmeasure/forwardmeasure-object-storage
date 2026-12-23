@@ -744,18 +744,9 @@ public final class S3StorageClient implements StorageClient {
 
   @Override
   public void close() {
-    try {
-      presigner.close();
-    } catch (Exception ignored) {
-      System.getLogger(S3StorageClient.class.getName())
-          .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-    }
-    try {
-      s3.close();
-    } catch (Exception ignored) {
-      System.getLogger(S3StorageClient.class.getName())
-          .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-    }
+    com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(
+        S3StorageClient.class, presigner);
+    com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(S3StorageClient.class, s3);
   }
 
   // =========================
@@ -969,12 +960,8 @@ public final class S3StorageClient implements StorageClient {
 
     @Override
     public void close() {
-      try {
-        body.close();
-      } catch (Exception ignored) {
-        System.getLogger(S3StorageClient.class.getName())
-            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-      }
+      com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(
+          S3StorageClient.class, body);
     }
   }
 }

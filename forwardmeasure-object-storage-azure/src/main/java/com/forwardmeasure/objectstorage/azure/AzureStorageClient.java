@@ -941,12 +941,8 @@ public final class AzureStorageClient implements StorageClient {
 
     @Override
     public void close() {
-      try {
-        stream.close();
-      } catch (Exception ignored) {
-        System.getLogger(AzureStorageClient.class.getName())
-            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-      }
+      com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(
+          AzureStorageClient.class, stream);
     }
   }
 }

@@ -877,18 +877,10 @@ public final class GcsStorageClient implements StorageClient {
 
     @Override
     public void close() {
-      try {
-        channel.close();
-      } catch (Exception ignored) {
-        System.getLogger(GcsStorageClient.class.getName())
-            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-      }
-      try {
-        stream.close();
-      } catch (Exception ignored) {
-        System.getLogger(GcsStorageClient.class.getName())
-            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
-      }
+      com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(
+          GcsStorageClient.class, channel);
+      com.forwardmeasure.objectstorage.core.StorageCleanup.closeQuietly(
+          GcsStorageClient.class, stream);
     }
   }
 
