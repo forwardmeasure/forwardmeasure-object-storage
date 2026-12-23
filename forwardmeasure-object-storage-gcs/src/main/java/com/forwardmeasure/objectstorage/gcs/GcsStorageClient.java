@@ -880,10 +880,14 @@ public final class GcsStorageClient implements StorageClient {
       try {
         channel.close();
       } catch (Exception ignored) {
+        System.getLogger(GcsStorageClient.class.getName())
+            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
       }
       try {
         stream.close();
       } catch (Exception ignored) {
+        System.getLogger(GcsStorageClient.class.getName())
+            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
       }
     }
   }

@@ -36,7 +36,7 @@ import java.util.Optional;
  *
  * That allows the same storage client library to be mounted under different roots such as:
  *
- * <p>application.storage.* entity-intelligence.storage.* evidence.storage.*
+ * <p>application.storage.* orders.storage.* evidence.storage.*
  */
 public interface StorageConfigGroup {
 

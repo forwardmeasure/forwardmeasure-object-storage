@@ -220,8 +220,10 @@ class AzureStagingContractTest {
       try {
         serve(exchange);
       } catch (RuntimeException | IOException e) {
-        System.err.println(
-            "fake Blob service could not serve " + exchange.getRequestURI() + ": " + e);
+        System.getLogger(AzureStagingContractTest.class.getName())
+            .log(
+                System.Logger.Level.WARNING,
+                "fake Blob service could not serve " + exchange.getRequestURI() + ": " + e);
         reply(exchange, 500, "InternalError");
       }
     }

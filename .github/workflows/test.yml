@@ -16,8 +16,7 @@
 #
 # Runs this repository's tests, and its consumers' tests, on every push to develop, on the owner's
 # self-hosted runners only (never GitHub-hosted runners, which bill). The job itself is defined
-# once, in forwardmeasure-platform/.github/workflows/reactor-test.yml.
-# Runbook: forwardmeasure-platform/docs/self-hosted-test-runners.md.
+# once, in forwardmeasure-java-parent/.github/workflows/oss-verify.yml.
 name: Test
 
 on:
@@ -30,7 +29,7 @@ permissions:
 
 jobs:
   test:
-    uses: forwardmeasure/forwardmeasure-platform/.github/workflows/reactor-test.yml@develop
+    uses: forwardmeasure/forwardmeasure-java-parent/.github/workflows/oss-verify.yml@develop
     with:
       repository: forwardmeasure-object-storage
     secrets: inherit

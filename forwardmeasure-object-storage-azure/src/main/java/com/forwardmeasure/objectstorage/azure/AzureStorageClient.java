@@ -944,6 +944,8 @@ public final class AzureStorageClient implements StorageClient {
       try {
         stream.close();
       } catch (Exception ignored) {
+        System.getLogger(AzureStorageClient.class.getName())
+            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
       }
     }
   }

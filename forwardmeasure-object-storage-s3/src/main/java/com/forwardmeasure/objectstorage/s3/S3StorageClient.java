@@ -747,10 +747,14 @@ public final class S3StorageClient implements StorageClient {
     try {
       presigner.close();
     } catch (Exception ignored) {
+      System.getLogger(S3StorageClient.class.getName())
+          .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
     }
     try {
       s3.close();
     } catch (Exception ignored) {
+      System.getLogger(S3StorageClient.class.getName())
+          .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
     }
   }
 
@@ -968,6 +972,8 @@ public final class S3StorageClient implements StorageClient {
       try {
         body.close();
       } catch (Exception ignored) {
+        System.getLogger(S3StorageClient.class.getName())
+            .log(System.Logger.Level.DEBUG, "Ignored close error", ignored);
       }
     }
   }

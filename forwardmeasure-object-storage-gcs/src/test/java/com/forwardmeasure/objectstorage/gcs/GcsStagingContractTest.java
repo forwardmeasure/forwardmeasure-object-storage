@@ -236,7 +236,10 @@ class GcsStagingContractTest {
         serve(exchange);
       } catch (RuntimeException | IOException e) {
         // The test's assertion names the failure; the SDK sees a typed server error.
-        System.err.println("fake GCS could not serve " + exchange.getRequestURI() + ": " + e);
+        System.getLogger(GcsStagingContractTest.class.getName())
+            .log(
+                System.Logger.Level.WARNING,
+                "fake GCS could not serve " + exchange.getRequestURI() + ": " + e);
         json(exchange, 500, "{\"error\":{\"code\":500,\"message\":\"fake\"}}");
       }
     }
