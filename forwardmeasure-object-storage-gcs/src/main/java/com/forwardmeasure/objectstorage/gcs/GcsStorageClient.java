@@ -379,12 +379,13 @@ public final class GcsStorageClient implements StorageClient {
       }
 
       Blob blob;
+      PutPrecondition precondition = request.precondition();
       if (request.filePath() != null) {
-        blob = storage.createFrom(info.build(), request.filePath());
+        blob = storage.createFrom(info.build(), request.filePath(), gcsWriteOptions(precondition));
       } else if (request.bytes() != null) {
-        blob = storage.create(info.build(), request.bytes());
+        blob = storage.create(info.build(), request.bytes(), gcsTargetOptions(precondition));
       } else if (request.stream() != null) {
-        blob = writeStream(info.build(), request.stream());
+        blob = writeStream(info.build(), request.stream(), precondition);
       } else {
         throw new IllegalArgumentException(
             "Exactly one of filePath, bytes, or stream must be provided");
@@ -577,8 +578,50 @@ public final class GcsStorageClient implements StorageClient {
     }
   }
 
-  private Blob writeStream(BlobInfo info, InputStream in) throws IOException {
-    try (var channel = storage.writer(info)) {
+  private static Storage.BlobTargetOption[] gcsTargetOptions(PutPrecondition precondition) {
+    if (precondition == null || precondition.kind() == PutPrecondition.Kind.NONE) {
+      return new Storage.BlobTargetOption[0];
+    }
+    return switch (precondition.kind()) {
+      case NONE -> new Storage.BlobTargetOption[0];
+      case IF_ABSENT -> new Storage.BlobTargetOption[] {Storage.BlobTargetOption.doesNotExist()};
+      case IF_MATCH ->
+          new Storage.BlobTargetOption[] {
+            Storage.BlobTargetOption.generationMatch(parseGcsGeneration(precondition))
+          };
+    };
+  }
+
+  private static Storage.BlobWriteOption[] gcsWriteOptions(PutPrecondition precondition) {
+    if (precondition == null || precondition.kind() == PutPrecondition.Kind.NONE) {
+      return new Storage.BlobWriteOption[0];
+    }
+    return switch (precondition.kind()) {
+      case NONE -> new Storage.BlobWriteOption[0];
+      case IF_ABSENT -> new Storage.BlobWriteOption[] {Storage.BlobWriteOption.doesNotExist()};
+      case IF_MATCH ->
+          new Storage.BlobWriteOption[] {
+            Storage.BlobWriteOption.generationMatch(parseGcsGeneration(precondition))
+          };
+    };
+  }
+
+  private static long parseGcsGeneration(PutPrecondition precondition) {
+    String version = precondition.versionId();
+    if (version == null || version.isBlank()) {
+      throw new IllegalArgumentException("GCS IF_MATCH precondition requires numeric versionId");
+    }
+    try {
+      return Long.parseLong(version.trim());
+    } catch (NumberFormatException invalid) {
+      throw new IllegalArgumentException(
+          "GCS IF_MATCH precondition versionId must be a numeric generation: " + version, invalid);
+    }
+  }
+
+  private Blob writeStream(BlobInfo info, InputStream in, PutPrecondition precondition)
+      throws IOException {
+    try (var channel = storage.writer(info, gcsWriteOptions(precondition))) {
       in.transferTo(Channels.newOutputStream(channel));
     }
     return storage.get(info.getBlobId());
@@ -672,7 +715,7 @@ public final class GcsStorageClient implements StorageClient {
       if (code == 403) {
         return StorageException.accessDenied(PROVIDER_ID, message, g);
       }
-      if (code == 409) {
+      if (code == 409 || code == 412) {
         return StorageException.conflict(PROVIDER_ID, message, g);
       }
       // A timeout (408), a throttle (429) or a server failure is temporary, and so is anything
