@@ -378,7 +378,7 @@ public final class GcsStorageClient implements StorageClient {
         info.setMetadata(request.userMetadata());
       }
 
-      Blob blob;
+      BlobInfo blob;
       PutPrecondition precondition = request.precondition();
       if (request.filePath() != null) {
         blob = storage.createFrom(info.build(), request.filePath(), gcsWriteOptions(precondition));
@@ -619,12 +619,31 @@ public final class GcsStorageClient implements StorageClient {
     }
   }
 
-  private Blob writeStream(BlobInfo info, InputStream in, PutPrecondition precondition)
+  private BlobInfo writeStream(BlobInfo info, InputStream in, PutPrecondition precondition)
       throws IOException {
-    try (var channel = storage.writer(info, gcsWriteOptions(precondition))) {
+    com.google.cloud.storage.BlobWriteSession session =
+        storage.blobWriteSession(info, gcsWriteOptions(precondition));
+    try (var channel = session.open()) {
       in.transferTo(Channels.newOutputStream(channel));
     }
-    return storage.get(info.getBlobId());
+    try {
+      BlobInfo committed = session.getResult().get();
+      if (committed == null) {
+        throw StorageException.internal(
+            PROVIDER_ID,
+            "GCS upload session returned no committed metadata for " + info.getBlobId(),
+            null);
+      }
+      return committed;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw StorageException.internal(
+          PROVIDER_ID,
+          "Interrupted while awaiting committed metadata for " + info.getBlobId(),
+          interrupted);
+    } catch (Exception e) {
+      throw storageFailure("Failed to finish stream upload of " + info.getBlobId(), e);
+    }
   }
 
   /**
