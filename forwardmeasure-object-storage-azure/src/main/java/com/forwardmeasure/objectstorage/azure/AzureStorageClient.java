@@ -410,27 +410,30 @@ public final class AzureStorageClient implements StorageClient {
           content = java.nio.file.Files.newInputStream(path);
         }
         try (content) {
+          var uploadOptions =
+              new BlobParallelUploadOptions(content)
+                  .setParallelTransferOptions(
+                      new com.azure.storage.blob.models.ParallelTransferOptions()
+                          .setBlockSizeLong(
+                              Math.max(
+                                  4L * 1024 * 1024,
+                                  length == 0
+                                      ? 0
+                                      : 1
+                                          + (length - 1)
+                                              / com.azure.storage.blob.specialized.BlockBlobClient
+                                                  .MAX_BLOCKS))
+                          .setMaxSingleUploadSizeLong(4L * 1024 * 1024)
+                          .setMaxConcurrency(2))
+                  .setComputeMd5(true)
+                  .setHeaders(headers)
+                  .setMetadata(metadata);
+          var conditions = azureRequestConditions(request.precondition());
+          if (conditions != null) {
+            uploadOptions.setRequestConditions(conditions);
+          }
           var uploaded =
-              blob.uploadWithResponse(
-                      new BlobParallelUploadOptions(content)
-                          .setParallelTransferOptions(
-                              new com.azure.storage.blob.models.ParallelTransferOptions()
-                                  .setBlockSizeLong(
-                                      Math.max(
-                                          4L * 1024 * 1024,
-                                          length == 0
-                                              ? 0
-                                              : 1
-                                                  + (length - 1)
-                                                      / com.azure.storage.blob.specialized
-                                                          .BlockBlobClient.MAX_BLOCKS))
-                                  .setMaxSingleUploadSizeLong(4L * 1024 * 1024)
-                                  .setMaxConcurrency(2))
-                          .setComputeMd5(true)
-                          .setHeaders(headers)
-                          .setMetadata(metadata),
-                      null,
-                      com.azure.core.util.Context.NONE)
+              blob.uploadWithResponse(uploadOptions, null, com.azure.core.util.Context.NONE)
                   .getValue();
           // Use this write's response; a subsequent HEAD might describe a concurrent replacement.
           return new PutObjectResult(
@@ -887,6 +890,25 @@ public final class AzureStorageClient implements StorageClient {
     return e;
   }
 
+  private static com.azure.storage.blob.models.BlobRequestConditions azureRequestConditions(
+      PutPrecondition precondition) {
+    if (precondition == null || precondition.kind() == PutPrecondition.Kind.NONE) {
+      return null;
+    }
+    return switch (precondition.kind()) {
+      case NONE -> null;
+      case IF_ABSENT ->
+          new com.azure.storage.blob.models.BlobRequestConditions().setIfNoneMatch("*");
+      case IF_MATCH -> {
+        String etag = precondition.etag();
+        if (etag == null || etag.isBlank()) {
+          throw new IllegalArgumentException("Azure IF_MATCH precondition requires non-blank etag");
+        }
+        yield new com.azure.storage.blob.models.BlobRequestConditions().setIfMatch(etag);
+      }
+    };
+  }
+
   private StorageException mapException(String message, BlobStorageException e) {
     int code = e.getStatusCode();
     if (code == 404) {
@@ -895,7 +917,7 @@ public final class AzureStorageClient implements StorageClient {
     if (code == 403) {
       return StorageException.accessDenied(PROVIDER_ID, message, e);
     }
-    if (code == 409) {
+    if (code == 409 || code == 412) {
       return StorageException.conflict(PROVIDER_ID, message, e);
     }
     // A timeout (408), a throttle (429) or a server failure is temporary.

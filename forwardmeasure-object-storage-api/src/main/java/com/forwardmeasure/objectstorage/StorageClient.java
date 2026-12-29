@@ -289,6 +289,50 @@ public interface StorageClient extends AutoCloseable {
     }
   }
 
+  /**
+   * Conditional write precondition for atomic cross-replica compare-and-swap ({@link #putObject}).
+   * Providers reject unsatisfied preconditions with {@link StorageErrorCode#CONFLICT} (HTTP
+   * 409/412).
+   */
+  record PutPrecondition(Kind kind, String versionId, String etag) {
+    public enum Kind {
+      NONE,
+      IF_ABSENT,
+      IF_MATCH
+    }
+
+    public PutPrecondition {
+      java.util.Objects.requireNonNull(kind, "kind");
+      if (kind == Kind.IF_MATCH
+          && (versionId == null || versionId.isBlank())
+          && (etag == null || etag.isBlank())) {
+        throw new IllegalArgumentException(
+            "IF_MATCH precondition requires at least one of versionId or etag");
+      }
+    }
+
+    private static final PutPrecondition NONE_INSTANCE = new PutPrecondition(Kind.NONE, null, null);
+    private static final PutPrecondition IF_ABSENT_INSTANCE =
+        new PutPrecondition(Kind.IF_ABSENT, null, null);
+
+    public static PutPrecondition none() {
+      return NONE_INSTANCE;
+    }
+
+    /** Create only if the object does not currently exist (atomic create-if-absent). */
+    public static PutPrecondition ifAbsent() {
+      return IF_ABSENT_INSTANCE;
+    }
+
+    /**
+     * Overwrite only if the live object still matches the previously observed {@code versionId}
+     * (GCS generation) and/or {@code etag} (S3 / Azure ETag).
+     */
+    public static PutPrecondition ifMatch(String versionId, String etag) {
+      return new PutPrecondition(Kind.IF_MATCH, versionId, etag);
+    }
+  }
+
   record PutObjectRequest(
       String bucketName,
       String key,
@@ -297,7 +341,8 @@ public interface StorageClient extends AutoCloseable {
       InputStream stream,
       Long contentLength,
       String contentType,
-      Map<String, String> userMetadata) {
+      Map<String, String> userMetadata,
+      PutPrecondition precondition) {
     public PutObjectRequest {
       if (bucketName == null || bucketName.isBlank()) {
         throw new IllegalArgumentException("bucketName is required");
@@ -306,6 +351,7 @@ public interface StorageClient extends AutoCloseable {
         throw new IllegalArgumentException("key is required");
       }
       userMetadata = userMetadata == null ? Map.of() : Map.copyOf(userMetadata);
+      precondition = precondition == null ? PutPrecondition.none() : precondition;
 
       int sources = 0;
       if (filePath != null) sources++;
@@ -322,13 +368,40 @@ public interface StorageClient extends AutoCloseable {
       }
     }
 
+    public PutObjectRequest(
+        String bucketName,
+        String key,
+        Path filePath,
+        byte[] bytes,
+        InputStream stream,
+        Long contentLength,
+        String contentType,
+        Map<String, String> userMetadata) {
+      this(
+          bucketName,
+          key,
+          filePath,
+          bytes,
+          stream,
+          contentLength,
+          contentType,
+          userMetadata,
+          PutPrecondition.none());
+    }
+
+    public PutObjectRequest withPrecondition(PutPrecondition next) {
+      return new PutObjectRequest(
+          bucketName, key, filePath, bytes, stream, contentLength, contentType, userMetadata, next);
+    }
+
     public static PutObjectRequest fromPath(
         String bucket,
         String key,
         Path path,
         String contentType,
         Map<String, String> userMetadata) {
-      return new PutObjectRequest(bucket, key, path, null, null, null, contentType, userMetadata);
+      return new PutObjectRequest(
+          bucket, key, path, null, null, null, contentType, userMetadata, PutPrecondition.none());
     }
 
     public static PutObjectRequest fromBytes(
@@ -337,7 +410,8 @@ public interface StorageClient extends AutoCloseable {
         byte[] bytes,
         String contentType,
         Map<String, String> userMetadata) {
-      return new PutObjectRequest(bucket, key, null, bytes, null, null, contentType, userMetadata);
+      return new PutObjectRequest(
+          bucket, key, null, bytes, null, null, contentType, userMetadata, PutPrecondition.none());
     }
 
     public static PutObjectRequest fromStream(
@@ -348,7 +422,15 @@ public interface StorageClient extends AutoCloseable {
         String contentType,
         Map<String, String> userMetadata) {
       return new PutObjectRequest(
-          bucket, key, null, null, stream, contentLength, contentType, userMetadata);
+          bucket,
+          key,
+          null,
+          null,
+          stream,
+          contentLength,
+          contentType,
+          userMetadata,
+          PutPrecondition.none());
     }
   }
 

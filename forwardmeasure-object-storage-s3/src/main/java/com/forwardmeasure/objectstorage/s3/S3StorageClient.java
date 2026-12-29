@@ -415,6 +415,7 @@ public final class S3StorageClient implements StorageClient {
               // A full-object CRC32C, the checksum GCS keeps too, so readers can pin and verify
               // what they read on either provider.
               .checksumAlgorithm(ChecksumAlgorithm.CRC32_C);
+      applyPrecondition(b, request.precondition());
 
       PutObjectResponse resp;
 
@@ -888,6 +889,25 @@ public final class S3StorageClient implements StorageClient {
     return value == null || value.contains("-") ? null : value;
   }
 
+  private static void applyPrecondition(
+      software.amazon.awssdk.services.s3.model.PutObjectRequest.Builder builder,
+      PutPrecondition precondition) {
+    if (precondition == null || precondition.kind() == PutPrecondition.Kind.NONE) {
+      return;
+    }
+    switch (precondition.kind()) {
+      case NONE -> {}
+      case IF_ABSENT -> builder.ifNoneMatch("*");
+      case IF_MATCH -> {
+        String etag = precondition.etag();
+        if (etag == null || etag.isBlank()) {
+          throw new IllegalArgumentException("S3 IF_MATCH precondition requires non-blank etag");
+        }
+        builder.ifMatch(etag);
+      }
+    }
+  }
+
   private StorageException mapException(String msg, Exception e) {
     if (e instanceof NoSuchBucketException || e instanceof NoSuchKeyException) {
       return StorageException.notFound(PROVIDER, msg, e);
@@ -900,7 +920,7 @@ public final class S3StorageClient implements StorageClient {
       if (code == 403) {
         return StorageException.accessDenied(PROVIDER, msg, s3e);
       }
-      if (code == 409) {
+      if (code == 409 || code == 412) {
         return StorageException.conflict(PROVIDER, msg, s3e);
       }
       // A timeout (408), a throttle (429) or a server failure is temporary, and so is anything
