@@ -1,0 +1,96 @@
+{
+  "component": "complete-object-revision-cleanup",
+  "new_native_root_case": 1,
+  "affected_existing_native_cases": 2,
+  "runs": [
+    {
+      "run_id": "results-cleanup-marker-red-01",
+      "status": "failed",
+      "command": [
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/mvnw",
+        "-B",
+        "-ntp",
+        "-Dmaven.build.cache.enabled=false",
+        "-Dmaven.repo.local=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-m2",
+        "-s",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-maven-settings.xml",
+        "-Dmaven.test.additionalClasspath=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-red-01/owned-fixtures-hook.jar",
+        "-Dsurefire.failIfNoSpecifiedTests=false",
+        "-DskipITs",
+        "-pl",
+        "forwardmeasure-itineris-server",
+        "-am",
+        "-Dtest=ResultSetObjectStoreTest#cleanupRemovesDeleteMarkersAndLaterContentWithoutTouchingOtherNamespaces",
+        "test-compile",
+        "surefire:test@default-test"
+      ],
+      "test_counts": {
+        "tests": 1,
+        "failures": 1,
+        "errors": 0,
+        "skipped": 0
+      },
+      "head": "ee68e497aef356de2540154227a3de258cc0a1e7",
+      "head_at_end": "ee68e497aef356de2540154227a3de258cc0a1e7",
+      "changed_source_inputs": [],
+      "runtime_validation_failure": null,
+      "log": "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-red-01/maven.log",
+      "guard": {
+        "status": "failed",
+        "exit_code": 1,
+        "cleanup_errors": [],
+        "remaining_after_cleanup": []
+      },
+      "anchors": {
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-red-01/manifest.json": "8adf8d70b3cc7052c076cd20121134bab5ba3083bcbb521cb10d7bc59fd2fce4",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-red-01/maven.log": "f6eb65b93d02c5c1de453b79de3e4d003e22c2b8226bace243ecd9af77913ad6",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/host-runs/results-cleanup-marker-red-01/host-manifest.json": "fa752ca346d1c572bf856410a8e026edfb6794d8a3bed86343767711475ea713"
+      }
+    },
+    {
+      "run_id": "results-cleanup-marker-green-01",
+      "status": "passed",
+      "command": [
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/mvnw",
+        "-B",
+        "-ntp",
+        "-Dmaven.build.cache.enabled=false",
+        "-Dmaven.repo.local=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2",
+        "-s",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-maven-settings.xml",
+        "-Dmaven.test.additionalClasspath=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-green-01/owned-fixtures-hook.jar",
+        "-Dsurefire.failIfNoSpecifiedTests=false",
+        "-DskipITs",
+        "-pl",
+        "forwardmeasure-itineris-server",
+        "-am",
+        "-Dtest=ResultSetObjectStoreTest#cleanupRemovesDeleteMarkersAndLaterContentWithoutTouchingOtherNamespaces+boundedCleanupSweepsVersionsAndMultipartUploadsWithoutTouchingNeighbors+fencedCleanupRemovesLateUnversionedObjectsAndPreservesNeighborNamespaces",
+        "test-compile",
+        "surefire:test@default-test"
+      ],
+      "test_counts": {
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "head": "9b703dd14e798a00c8abe3b7240498040267b9cd",
+      "head_at_end": "9b703dd14e798a00c8abe3b7240498040267b9cd",
+      "changed_source_inputs": [],
+      "runtime_validation_failure": null,
+      "log": "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-green-01/maven.log",
+      "guard": {
+        "status": "passed",
+        "exit_code": 0,
+        "cleanup_errors": [],
+        "remaining_after_cleanup": []
+      },
+      "anchors": {
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-green-01/manifest.json": "4e3a811d6f3c033540a414c0e3a8366e56bd892c2e387ad929475b9472e2d36b",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/results-cleanup-marker-green-01/maven.log": "74c634a47787d6d131860e7da8adbd6c9cdf34ffeaec283aef9c9337e6b55146",
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/host-runs/results-cleanup-marker-green-01/host-manifest.json": "de55469951876c9615494271e3fa83e6ffccaf627a34bca357a827643b6705c9"
+      }
+    }
+  ],
+  "contract": "Exact bucket/prefix-checked cleanup revisions include payloads and tombstones. Existing content-only listing semantics remain unchanged."
+}

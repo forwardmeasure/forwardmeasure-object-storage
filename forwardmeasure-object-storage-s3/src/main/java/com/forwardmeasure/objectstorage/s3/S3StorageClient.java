@@ -265,28 +265,46 @@ public final class S3StorageClient implements StorageClient {
     }
   }
 
+  private software.amazon.awssdk.services.s3.model.ListObjectVersionsResponse versionPage(
+      ListObjectsRequest request) {
+    var builder =
+        software.amazon.awssdk.services.s3.model.ListObjectVersionsRequest.builder()
+            .bucket(request.bucketName())
+            .prefix(request.prefix());
+    if (request.maxKeys() > 0) builder.maxKeys(request.maxKeys());
+    if (request.continuationToken() != null && !request.continuationToken().isBlank()) {
+      String[] markers = request.continuationToken().split("\\.", -1);
+      if (markers.length != 2) throw new IllegalArgumentException("Invalid version listing token");
+      var decoder = java.util.Base64.getUrlDecoder();
+      builder.keyMarker(
+          new String(decoder.decode(markers[0]), java.nio.charset.StandardCharsets.UTF_8));
+      String versionMarker =
+          new String(decoder.decode(markers[1]), java.nio.charset.StandardCharsets.UTF_8);
+      if (!versionMarker.isEmpty()) builder.versionIdMarker(versionMarker);
+    }
+    return s3.listObjectVersions(builder.build());
+  }
+
+  private static String versionCursor(
+      software.amazon.awssdk.services.s3.model.ListObjectVersionsResponse page) {
+    if (!Boolean.TRUE.equals(page.isTruncated())) return null;
+    if (page.nextKeyMarker() == null)
+      throw new IllegalStateException("Truncated version listing has no next key marker");
+    var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+    return encoder.encodeToString(
+            page.nextKeyMarker().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        + "."
+        + encoder.encodeToString(
+            java.util.Objects.toString(page.nextVersionIdMarker(), "")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
   @Override
   public ListObjectsResponse listObjectVersions(ListObjectsRequest request) {
     if (request.delimiter() != null && !request.delimiter().isBlank())
       throw new IllegalArgumentException("Version listings do not support delimiter grouping");
     try {
-      var builder =
-          software.amazon.awssdk.services.s3.model.ListObjectVersionsRequest.builder()
-              .bucket(request.bucketName())
-              .prefix(request.prefix());
-      if (request.maxKeys() > 0) builder.maxKeys(request.maxKeys());
-      if (request.continuationToken() != null && !request.continuationToken().isBlank()) {
-        String[] markers = request.continuationToken().split("\\.", -1);
-        if (markers.length != 2)
-          throw new IllegalArgumentException("Invalid version listing token");
-        var decoder = java.util.Base64.getUrlDecoder();
-        builder.keyMarker(
-            new String(decoder.decode(markers[0]), java.nio.charset.StandardCharsets.UTF_8));
-        String versionMarker =
-            new String(decoder.decode(markers[1]), java.nio.charset.StandardCharsets.UTF_8);
-        if (!versionMarker.isEmpty()) builder.versionIdMarker(versionMarker);
-      }
-      var page = s3.listObjectVersions(builder.build());
+      var page = versionPage(request);
       List<ObjectInfo> objects = new ArrayList<>();
       for (var version : page.versions()) {
         objects.add(
@@ -301,22 +319,32 @@ public final class S3StorageClient implements StorageClient {
                 Map.of(),
                 Map.of()));
       }
-      String next = null;
-      if (Boolean.TRUE.equals(page.isTruncated())) {
-        if (page.nextKeyMarker() == null)
-          throw new IllegalStateException("Truncated version listing has no next key marker");
-        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
-        next =
-            encoder.encodeToString(
-                    page.nextKeyMarker().getBytes(java.nio.charset.StandardCharsets.UTF_8))
-                + "."
-                + encoder.encodeToString(
-                    java.util.Objects.toString(page.nextVersionIdMarker(), "")
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      }
+      String next = versionCursor(page);
       return new ListObjectsResponse(objects, next, next != null);
     } catch (Exception e) {
       throw mapException("Failed to list object versions: " + request.bucketName(), e);
+    }
+  }
+
+  @Override
+  public ListObjectRevisionsResponse listObjectRevisions(ListObjectsRequest request) {
+    if (request.delimiter() != null && !request.delimiter().isBlank())
+      throw new IllegalArgumentException("Version listings do not support delimiter grouping");
+    try {
+      var page = versionPage(request);
+      List<ObjectRevision> revisions = new ArrayList<>();
+      for (var version : page.versions()) {
+        revisions.add(
+            new ObjectRevision(request.bucketName(), version.key(), version.versionId(), false));
+      }
+      for (var marker : page.deleteMarkers()) {
+        revisions.add(
+            new ObjectRevision(request.bucketName(), marker.key(), marker.versionId(), true));
+      }
+      String next = versionCursor(page);
+      return new ListObjectRevisionsResponse(revisions, next, next != null);
+    } catch (Exception e) {
+      throw mapException("Failed to list cleanup revisions: " + request.bucketName(), e);
     }
   }
 

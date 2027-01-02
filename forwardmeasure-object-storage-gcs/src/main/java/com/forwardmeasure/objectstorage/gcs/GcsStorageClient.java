@@ -222,6 +222,11 @@ public final class GcsStorageClient implements StorageClient {
   }
 
   @Override
+  public ListObjectRevisionsResponse listObjectRevisions(ListObjectsRequest request) {
+    return ListObjectRevisionsResponse.contentVersions(listObjectVersions(request));
+  }
+
+  @Override
   public ListObjectsResponse listObjectVersions(ListObjectsRequest request) {
     if (request.delimiter() != null && !request.delimiter().isBlank())
       throw new IllegalArgumentException("Version listings do not support delimiter grouping");
