@@ -24,7 +24,19 @@ The integration creates a marker-only first page and later payload versions, che
 single-entry pagination, removes exact revisions in bounded sweeps, and verifies neighboring
 bytes survive. It also asserts unchanged content-only listing semantics. [Qualification evidence](evidence/cleanup-revisions-20270102/qualification.json)
 records source/fork origins, pins, commands and raw local logs. No native GCS/Azure test is claimed
-by these checks. Whole-family installation and Itineris caller integration are separate checks.
+by these checks.
+
+The complete API/core/S3/GCS/Azure family also compiled and installed into a new isolated
+`cleanup-m2` repository in `storage-cleanup-source-install-01` (zero tests; this is a build check).
+All five prior `stream-m2` artifact hashes remained unchanged. [Dependency evidence](evidence/cleanup-revisions-20270102/cleanup-storage-dependency.json)
+records the command, new artifact hashes and prior-cache preservation.
+
+The consuming Itineris cleanup regression first failed against the old listing, then all three
+selected native cases passed with the new family: delete-marker progress, the existing
+1,001-version/101-upload bounded sweep, and late unversioned objects. Exact bucket/prefix checks
+and neighbor-preservation assertions remain. [Consumer evidence](evidence/cleanup-revisions-20270102/cleanup-revisions.json)
+retains both commands, source heads, logs and clean guards. These are separate consumer checks,
+not additional SDK methods or native GCS/Azure qualification.
 
 These are source-qualified artifacts under the repository's current coordinates. Publish a new
 coherent family version and qualify consumer pins before treating an older published artifact as

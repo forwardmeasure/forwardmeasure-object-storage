@@ -1,0 +1,46 @@
+{
+  "scope": "source-built coherent SDK family only, not published-artifact qualification",
+  "source_head": "fe349a54c97c1b22a98581955e105ae7787f9c64",
+  "source_project": "/home/pn/Documents/code/forwardmeasure/forwardmeasure-object-storage-cleanup-revisions",
+  "run_id": "storage-cleanup-source-install-01",
+  "command": [
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/mvnw",
+    "-f",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-object-storage-cleanup-revisions/pom.xml",
+    "-B",
+    "-ntp",
+    "-s",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-maven-settings.xml",
+    "-Dmaven.repo.local=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2",
+    "-Dmaven.build.cache.enabled=false",
+    "-pl",
+    "forwardmeasure-object-storage-api,forwardmeasure-object-storage-s3,forwardmeasure-object-storage-gcs,forwardmeasure-object-storage-azure",
+    "-am",
+    "-DskipTests",
+    "-DskipITs",
+    "install"
+  ],
+  "tests_executed": 0,
+  "status": "passed",
+  "new_artifacts_sha256": {
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-api/1.1.0/forwardmeasure-object-storage-api-1.1.0.jar": "17466000c326beb81d2eed2b1d9cf94b0cf4775402d395f9c4912c9bc2c518bb",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-core/1.1.0/forwardmeasure-object-storage-core-1.1.0.jar": "fb1416be004591b83e0b1d5f151d2c40f07bfbc55d25843c25f87817fc9d1426",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-s3/1.1.0/forwardmeasure-object-storage-s3-1.1.0.jar": "a32dfa0014fccb2b94511b4e478fc9ae91a40e6d02d73c5bd3457482befa3c4f",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-gcs/1.1.0/forwardmeasure-object-storage-gcs-1.1.0.jar": "802dddc705cb6f4a71867898500086b1df4027f70b842ae636da31c0ad96a039",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/cleanup-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-azure/1.1.0/forwardmeasure-object-storage-azure-1.1.0.jar": "ce14863031d9a759deaa17bd23bdc40bd3aa1f36af75ff426169525ee05cfe0e"
+  },
+  "old_private_family_unchanged": {
+    "performance-benchmark/target/stream-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-api/1.1.0/forwardmeasure-object-storage-api-1.1.0.jar": true,
+    "performance-benchmark/target/stream-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-core/1.1.0/forwardmeasure-object-storage-core-1.1.0.jar": true,
+    "performance-benchmark/target/stream-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-s3/1.1.0/forwardmeasure-object-storage-s3-1.1.0.jar": true,
+    "performance-benchmark/target/stream-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-gcs/1.1.0/forwardmeasure-object-storage-gcs-1.1.0.jar": true,
+    "performance-benchmark/target/stream-m2/com/forwardmeasure/objectstorage/forwardmeasure-object-storage-azure/1.1.0/forwardmeasure-object-storage-azure-1.1.0.jar": true
+  },
+  "old_cache_remains": "performance-benchmark/target/stream-m2",
+  "new_cache": "performance-benchmark/target/cleanup-m2",
+  "settings": "performance-benchmark/target/cleanup-maven-settings.xml",
+  "anchors": {
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/storage-cleanup-source-install-01/manifest.json": "8c81c08c40e4eafb0c2bc1469c41eb2412b0fd26f0c1dcb76354c638556b470c"
+  },
+  "release_requirement": "New coherent immutable published versions plus tested consumer pins; nothing published here."
+}
