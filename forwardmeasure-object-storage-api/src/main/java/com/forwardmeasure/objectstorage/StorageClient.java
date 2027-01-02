@@ -64,6 +64,23 @@ public interface StorageClient extends AutoCloseable {
    */
   ListObjectsResponse listObjectVersions(ListObjectsRequest request) throws StorageException;
 
+  /**
+   * Lists every deletable object revision in one bounded provider page, including S3 delete
+   * markers. Intended for irreversibly fenced namespace cleanup. Unlike {@link
+   * #listObjectVersions}, entries do not promise readable content. The continuation token is
+   * opaque; an empty content-only page is not proof that no revisions remain.
+   *
+   * <p>Adapters must explicitly implement complete revision enumeration. This default fails closed
+   * so an older adapter paired with the new API cannot silently omit markers. Providers without
+   * separate markers may explicitly reuse their complete content-version listing. No current-only
+   * fallback is allowed.
+   */
+  default ListObjectRevisionsResponse listObjectRevisions(ListObjectsRequest request)
+      throws StorageException {
+    throw StorageException.invalidRequest(
+        "object-storage", "This adapter does not support complete cleanup revision listing", null);
+  }
+
   ObjectInfo headObject(HeadObjectRequest request) throws StorageException;
 
   StorageObject getObject(GetObjectRequest request) throws StorageException;
@@ -215,6 +232,39 @@ public interface StorageClient extends AutoCloseable {
       List<ObjectInfo> objects, String nextContinuationToken, boolean isTruncated) {
     public ListObjectsResponse {
       objects = objects == null ? List.of() : List.copyOf(objects);
+    }
+  }
+
+  /** An exact cleanup coordinate. Null versions are permitted for unversioned content only. */
+  record ObjectRevision(String bucketName, String key, String versionId, boolean deleteMarker) {
+    public ObjectRevision {
+      if (bucketName == null || bucketName.isBlank() || key == null || key.isBlank())
+        throw new IllegalArgumentException("A revision requires its bucket and key");
+      if ((versionId != null && versionId.isBlank()) || (deleteMarker && versionId == null))
+        throw new IllegalArgumentException("Delete markers require an exact version identifier");
+    }
+  }
+
+  /** One bounded page; cursors are provider-specific and must not be interpreted by callers. */
+  record ListObjectRevisionsResponse(
+      List<ObjectRevision> revisions, String nextContinuationToken, boolean isTruncated) {
+    public ListObjectRevisionsResponse {
+      revisions = revisions == null ? List.of() : List.copyOf(revisions);
+      if (isTruncated && (nextContinuationToken == null || nextContinuationToken.isBlank()))
+        throw new IllegalArgumentException("A truncated revision listing requires a cursor");
+    }
+
+    /** Explicit conversion for providers whose complete version listing has no separate markers. */
+    public static ListObjectRevisionsResponse contentVersions(ListObjectsResponse page) {
+      return new ListObjectRevisionsResponse(
+          page.objects().stream()
+              .map(
+                  object ->
+                      new ObjectRevision(
+                          object.bucketName(), object.key(), object.versionId(), false))
+              .toList(),
+          page.nextContinuationToken(),
+          page.isTruncated());
     }
   }
 
