@@ -1,0 +1,73 @@
+{
+  "run_id": "storage-cleanup-native-02",
+  "status": "passed",
+  "project": "/home/pn/Documents/code/forwardmeasure/forwardmeasure-object-storage-cleanup-revisions",
+  "head": "6b7bfcab6601ffc0dc88021bee36adf3985bda06",
+  "head_at_end": "6b7bfcab6601ffc0dc88021bee36adf3985bda06",
+  "command": [
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/mvnw",
+    "-f",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-object-storage-cleanup-revisions/pom.xml",
+    "-B",
+    "-ntp",
+    "-s",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-maven-settings.xml",
+    "-Dmaven.repo.local=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-m2",
+    "-Dmaven.build.cache.enabled=false",
+    "-pl",
+    "forwardmeasure-object-storage-api,forwardmeasure-object-storage-s3",
+    "-am",
+    "-Dsurefire.failIfNoSpecifiedTests=false",
+    "-DskipITs",
+    "-Dmaven.test.additionalClasspath=/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/storage-cleanup-native-02/owned-fixtures-hook.jar",
+    "-Dtest=StorageRevisionListingTest,S3CleanupRevisionIntegrationTest",
+    "test-compile",
+    "surefire:test@default-test"
+  ],
+  "test_counts": {
+    "tests": 4,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "executed_class_counts": {
+    "com.forwardmeasure.objectstorage.StorageRevisionListingTest": 3,
+    "com.forwardmeasure.objectstorage.s3.S3CleanupRevisionIntegrationTest": 1
+  },
+  "actual_fork_provenance": [
+    {
+      "module": "forwardmeasure-object-storage-api",
+      "classes": {
+        "com/forwardmeasure/objectstorage/StorageClient.class": "f277e03afe91da223c882f8f7720de76683983561fd561c7aae0dd4c2dc81ef4"
+      },
+      "classpath_sha256": "eddeb81e97b0f5d22e04df63462378cd7bb16a41423764a486c5975bd08d23e8",
+      "testcontainers_jars": [],
+      "sdk_s3_jars": []
+    },
+    {
+      "module": "forwardmeasure-object-storage-s3",
+      "classes": {
+        "com/forwardmeasure/objectstorage/StorageClient.class": "f277e03afe91da223c882f8f7720de76683983561fd561c7aae0dd4c2dc81ef4",
+        "com/forwardmeasure/objectstorage/s3/S3StorageClient.class": "5d4fc024baf8cc4fe5fd712038945d254604b49be110cb0852636ea543c2231d"
+      },
+      "classpath_sha256": "d28005914d7f983e75953c06fb1d94dfbd50d0be09e1aa1c3429a31152dc7140",
+      "testcontainers_jars": [
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-m2/org/testcontainers/testcontainers/2.0.5/testcontainers-2.0.5.jar"
+      ],
+      "sdk_s3_jars": [
+        "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/stream-m2/software/amazon/awssdk/s3/2.54.3/s3-2.54.3.jar"
+      ]
+    }
+  ],
+  "catalog_pins": {
+    "testcontainers.version": "2.0.5",
+    "aws.sdk.version": "2.54.3"
+  },
+  "changed_source_inputs": [],
+  "scope": "New API contracts and real S3 integration only. GCS/Azure forwarding is source-authored; whole-family compilation follows. No native GCS/Azure run claimed.",
+  "anchors": {
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/storage-cleanup-native-02/manifest.json": "7ceb2ee2891a319cac4b494c410ff77c5968154740dcd63c4bb6bfaf783d6320",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/runs/storage-cleanup-native-02/maven.log": "5830201c4a5a58b95f6306bf63dda940ff301821047d44f7637e8730d07f1bc2",
+    "/home/pn/Documents/code/forwardmeasure/forwardmeasure-itineris/performance-benchmark/target/host-runs/storage-cleanup-native-02/host-manifest.json": "f6f072a3edc496a144cd8d0bba8119165fae2105c310408c462d81371e2a3e30"
+  }
+}
